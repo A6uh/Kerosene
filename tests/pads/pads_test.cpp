@@ -155,12 +155,16 @@ int main(int argc, char** argv) {
     CHECK(padNow() == (0xFFFFu & ~0x3CCu), "menu open: d-pad, A and B left out, the rest kept");
     Sleep(450);
     CHECK(padNow() == 0xFFFF, "0.4 s after the last frame: every button again (Kerosene stopped)");
+
     // ---- settings.ini pad_input=0: no pad is read, and the game keeps every button ------------------------------
     printf("-- pad_input=0\n");
     {
         g_iniPadInput = 0;
         pads::g_settingsRead = false;
         CHECK(!pads::enabled(), "pad_input=0: read from settings.ini");
+        CHECK(!pads::g_emuEnabled, "pad_input=0: no Xbox pad emulation either (0.14.5, as pad_emulation=0)");
+        util::Pad p{};
+        int fam = -1;
         CHECK(!pads::readHid(&p, &fam) && !pads::g_running.load(), "pad_input=0: nothing read from HID, the reader thread isn't started");
         g_vhBlock = 0;
         pads::block(VH_BLOCK_PAD_NAV);
@@ -174,6 +178,7 @@ int main(int argc, char** argv) {
         g_iniPadInput = 1;
         pads::g_settingsRead = false;
         CHECK(pads::enabled(), "pad_input back on (the default)");
+        CHECK(pads::g_emuEnabled, "pad_input back on: the Xbox pad emulation is back too");
     }
 
     // ---- Drivetrain & Sound's buttons (#211): pads::drivingMask beside the menu and the camera modes ------------

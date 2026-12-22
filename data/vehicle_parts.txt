@@ -6674,6 +6674,7 @@ P|46506D94|Camber 6
 P|465297F3|Bolted Tow Hook
 P|4652EE57|Retro Stripes Gray
 P|4655972D|Custom Splitter
+P|46564C08|Body Armour 5
 P|4658C1BF|Single Curved Winged Skirts
 P|465A4361|Donk 10 Spokes
 P|465EFD17|Large Gloss Carbon
@@ -22906,6 +22907,7 @@ P|F98A7158|Mustard
 P|F98B72F6|Paint Wear 197
 P|F98F2C78|Street Racer Stripes 3
 P|F99325A2|Bodywork 26
+P|F9951EE2|Body Armour 3
 P|F9A0CBD1|18K Gold
 P|F9A12DAC|Abstract Arrow
 P|F9AA4EAF|Rim Colorway 542

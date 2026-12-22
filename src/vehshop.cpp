@@ -678,6 +678,7 @@ void fitArmour(const char* what, std::initializer_list<std::pair<uint32_t, uint3
     }
     endBatch();
 }
+
 // ---- pages -----------------------------------------------------------------------------------------------------------
 int g_root = -1, g_groupPage = -1, g_slotPage = -1, g_moreParts = -1, g_everyPart = -1, g_wheels = -1, g_armour = -1;
 int g_group = 0;
@@ -892,6 +893,11 @@ void buildArmour(ui::Menu& m) {
     }).exp();
     m.action("Bulletproof Glass", "The windows part with the game's bulletproof glass.",
              [] { fitArmour("Bulletproof Glass", {{kSlotWindows, kBulletproofGlass}}); }).exp();
+    // 0.14.5 (#262): Tyre Armour, not Bulletproof Tires, which is Wheels & Tires' switch (0.11.1): that one keeps the
+    // tyres of whatever you drive from bursting while it's on; this is a part that stays on this car (D-E-N-U's answer).
+    m.action("Tyre Armour", "The game's tyre armour part, kept on this vehicle (Back to Stock takes it off). For tyres that "
+             "can't burst on every vehicle you drive: Wheels & Tires > Bulletproof Tires.",
+             [] { fitArmour("Tyre Armour", {{kSlotTyreArmour, kBulletproofTyres}}); }).exp();
     m.action("Body Armour", "The game's strongest body armour (part 4 of 5, damage factors 0 to 0.2). It also covers the chassis and the engine.",
              [] { fitArmour("Body Armour", {{kSlotBodyArmour, kBodyArmour[3]}}); }).exp();
     m.action("Protected Fuel Tank", "The fuel tank takes no damage and catches no fire (the game's own switches). "
@@ -903,8 +909,19 @@ void buildArmour(ui::Menu& m) {
     m.action("Remove Armour", "Takes the body armour and tyre armour off and the fuel tank protection away. Back to Stock (Mod "
              "Shop) also puts the windows back.", [] {
         fitArmour("Remove Armour", {{kSlotBodyArmour, 0}, {kSlotTyreArmour, 0}});
+        const Vehicle v = game::vehicle();
+        if (!game::exists(v)) return;
+        protectTank(v, false);
+        // 0.14.5 (#262, CodeRabbit's review): without ViceHook's part calls (a ViceHook older than 0.14.2's), an armour
+        // part the game added may read 00000000 in its slot, and fit() then takes "off" as done. Each armour part comes
+        // off by its item too: the remove native is a no-op for a part that isn't on the car.
+        if (!apiParts()) {
+            for (uint32_t part : kBodyArmour) nativeRemove(v, part);
+            nativeRemove(v, kBulletproofTyres);
         }
+    }).exp();
 }
+
 void buildRoot(ui::Menu& m) {
     load();
     const Car& c = car(true);
@@ -926,6 +943,7 @@ void buildRoot(ui::Menu& m) {
                 "another; Back to Stock undoes it.", [] { randomLook(); })
         .link("Vehicle Armour", g_armour, "The game's own bulletproof parts: glass, tyres and body armour (it also covers the "
               "engine), on any vehicle.")
+        .markNew("0.14.5");  // D-E-N-U's #262 (#240): beside Random Look and Back to Stock, which also act on the whole car
     for (int g = 0; g < kGroupCount; ++g) {
         size_t n = 0;
         for (uint32_t s : c.slots) n += groupOf(s) == g ? 1 : 0;
@@ -1081,6 +1099,7 @@ int buildMenu() {
     g_moreParts = ui::create("Parts for This Vehicle", "vehicle_shop");
     g_everyPart = ui::create("Every Part in the Game", "vehicle_shop");
     g_wheels = ui::create("Wheels & Tires", "vehicle_wheels");
+    // 0.14.5 (#262): "Vehicle Armour", not "Armour", which other languages translate as the body armour a player wears
     g_armour = ui::create("Vehicle Armour", "vehicle_shop");
     ui::get(g_armour).rebuild = buildArmour;
     for (int id : {g_root, g_groupPage, g_slotPage, g_moreParts, g_everyPart}) ui::get(id).remember = false;

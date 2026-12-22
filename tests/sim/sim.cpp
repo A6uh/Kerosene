@@ -4355,7 +4355,10 @@ static int outfitNamesRun() {
     CHECK(value("slot.2.name").empty() && selectRow("Cs Vicki: Outfit 2", 12), "outfits: blank restores the numbered label");
     CHECK(open("Delete an Outfit") && open("1. beach day") && value(mine).empty() && value(mine + ".name").empty() &&
           value(other) == outfit && value("slot.2") == "cs_vicki|look:2", "outfits: delete clears the chosen outfit and its name only");
+    printf("%d passed, %d failed\n", g_pass, g_fail);
+    return g_fail ? 1 : 0;
 }
+
 static int updateRun(const std::string& mode) {
     Ent pl; pl.model = PLAYER_KEY; pl.x = 100; pl.y = 200; pl.z = 30; pl.h = 0.f; W[PLAYER] = pl;
     g_pedOk.insert(PLAYER_KEY);
