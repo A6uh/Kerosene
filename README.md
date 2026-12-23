@@ -5,6 +5,12 @@
 </p>
 
 <p align="center">
+  <img src="https://github.com/user-attachments/assets/76c9f236-93bd-43e5-bb28-028bf119e6f3" alt="Kerosene 0.15 teaser: a match drops into spilled fuel and the name Kerosene catches fire" width="80%">
+</p>
+
+<p align="center"><b>0.15 is coming.</b> The latest release is 0.14.5, below.</p>
+
+<p align="center">
   <img src="https://github.com/user-attachments/assets/aadce566-5bf6-4934-87b0-90f92bcfca14" alt="Kerosene menu: Main Menu, Search All, Favorites, Give Weapons and Item Spawner" width="100%">
 </p>
 
