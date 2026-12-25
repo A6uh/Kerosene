@@ -547,6 +547,8 @@ namespace weatherfix { void addItems(int timeMenu); void tick(double now); bool 
 // No Restricted Areas (World > Restricted Areas, EXP): the neighbourhood's limits on you lifted (src/restricted.cpp)
 namespace restricted { void addItems(int worldMenu); void tick(double now); void off(); void shutdown(bool processExit); }
 namespace world     { int buildWorld(int timeM); int buildTime(); int buildMission(); void tick(double now); void reset(); void labArea(float r, uint32_t flags); }
+// Open Nearest Vault (vault.cpp, World): the nearest bank vault door within 10 m swings open (1.0.2.1 only).
+namespace vault     { void openNearest(); }
 namespace freecam {
 int buildMenu();
 void tick(double now, float dt);

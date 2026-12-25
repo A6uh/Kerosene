@@ -403,7 +403,11 @@ int buildWorld(int timeM) {
         .action("Reveal Map",
                 "Clears the fog from the whole pause map. Press twice: it's saved with your game and can't be "
                 "undone.",
-                [] { revealMap(); });
+                [] { revealMap(); })
+        .action("Open Nearest Vault",
+                "Opens the nearest bank vault door within 10 m of you, through the game's own door code: it swings "
+                "open as if unlocked. Stand by the vault door first. Game build 1.0.2.1 only.",
+                [] { vault::openNearest(); })
     restricted::addItems(id);
     return id;
 }
