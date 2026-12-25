@@ -258,6 +258,7 @@ const char* whoName(int w) { return w == JASON ? "Jason" : "Lucia"; }
 bool g_loaded = false, g_dirtySave = false;
 double g_saveAt = 0;
 float g_macro[2] = {};         // the Body Fat and Body Muscle rows (an average, set from the controls when a page opens)
+int g_presetMenu = -1;
 int g_root = -1, g_groupMenu[G_COUNT] = {}, g_faceMenu = -1, g_faceSect[S_COUNT] = {}, g_fitMenu = -1, g_bounceMenu = -1;
 bool g_faceDirty = true, g_fitDirty = true, g_bounceDirty = true, g_bodyDirty = true;
 
@@ -1683,19 +1684,27 @@ void tick(double now) {
         util::log("bodyshape: a fault inside the game's pose: face, fit, bounce and standing are off until you restart");
         util::toast("Body Shape: face, fit and bounce switched off after a fault (ViceHook.log)");
     }
+    // One of our pages is open: who is played is followed even with nothing set, so a page opened before the character
+    // was there doesn't stay on "Not Available".
+    bool ours = false;
+    if (g_root >= 0 && ui::isOpen()) {
+        const int m = ui::currentMenu();
+        ours = m == g_root || m == g_presetMenu || m == g_faceMenu || m == g_fitMenu || m == g_bounceMenu;
+        for (int g : g_groupMenu) ours = ours || m == g;
+        for (int g : g_faceSect) ours = ours || m == g;
+    }
+    // The character the open page shows. Only this function sets it: g_who also moves when a row's text is drawn, or when
+    // the search index or Key Bindings builds one of these pages.
+    static int shown = -2;  // -2: none of our pages is open
+    if (!ours) shown = -2;
     // Nothing set for either character and nothing of ours on the game: nothing to do (not even asking who is played).
-    if (!anyActive(g_s[0]) && !anyActive(g_s[1]) && g_written.empty() && !g_sizeWritten && !g_face.live.load() && !g_bounce.live.load() &&
+    if (!ours && !anyActive(g_s[0]) && !anyActive(g_s[1]) && g_written.empty() && !g_sizeWritten && !g_face.live.load() && !g_bounce.live.load() &&
         !g_fit.live.load() && g_hlOff.load() == 0)
         return;
     const int who = playedWho();
-    const int was = g_who;
     g_who = who;
-    if (who != was && g_root >= 0) {
-        const int m = ui::currentMenu();
-        bool ours = m == g_root || m == g_faceMenu || m == g_fitMenu || m == g_bounceMenu;
-        for (int g : g_groupMenu) ours = ours || m == g;
-        for (int g : g_faceSect) ours = ours || m == g;
-        if (ours) ui::refresh();
+    if (ours && who != shown) {  // also once as a page of ours opens
+        shown = who;
     }
     if (who < 0) {  // another model: its skeleton isn't shaped
         if (g_face.live.load() || g_bounce.live.load() || g_fit.live.load()) {
@@ -1812,10 +1821,12 @@ void shutdown(bool processExit) {
 //  The menu: Wardrobe > Body Shape
 // ============================================================================================
 namespace {
-void refreshWho() {
+void refreshWho(bool fresh = false) {  // fresh: the game is asked now, not the answer kept for 2 s
 #if defined(_WIN32) && defined(_MSC_VER)
+    if (fresh) g_whoPed = Ped{};
     if (check()) g_who = playedWho();
 #else
+    (void)fresh;
     g_who = g_simOn ? g_simWho : -1;
 #endif
 }
@@ -1876,6 +1887,61 @@ void randomBody(Shape& s) {
         else if (c.kind == 2) s.body[i] = snap(mus + rnd(-12.f, 12.f), 5.f);
         else s.body[i] = snap(c.less ? rnd(-40.f, 45.f) : rnd(-15.f, 50.f), 5.f);
     }
+}
+// Body Presets: ready-made body types. Each sets every fat control to `fat`, every muscle control to `muscle`, the
+// shape controls to 0, then the listed controls to their own value, and the size. Face, clothes fit and bounce stay.
+// A control the character doesn't have (breasts on Jason) is ignored by the game.
+// Scale: 100% adds 1.0 to a control, and a body the game made itself sits at 0.2-0.6 on its controls (Modmee's
+// measured shape: hip width 0.6, breast size and thigh fat 0.4, fat and muscle 0.2 elsewhere; Lucia's own hip, butt and
+// thigh fat 0.25-0.30). So the everyday types stay within about +-60%, and only the extremes (Bodybuilder, Heavyset,
+// Strongman) go near 100%. The proportions follow the usual definitions: hourglass bust ~ hips with a waist-hip ratio
+// near 0.70; pear hips wider than the bust and full thighs; a V-taper for a bodybuilder; dad bod and heavyset carry the
+// fat at the waist. The curvy types widen the hips rather than pile on fat (five controls all grow the hips and butt,
+// and Lucia is curvy already: double these values came out far too wide in game), a bigger bust sits lower, and
+// roundness and cleavage stay small (high values look implanted). Tried on Lucia in game, 2026-12-11.
+struct PresetVal { const char* key; float v; };
+struct BodyPreset { const char* label; const char* desc; float fat, muscle, size; std::vector<PresetVal> vals; };
+const BodyPreset kBodyPresets[] = {
+    {"Slim", "Lean and narrow: little fat, a flat belly.", -40.f, -10.f, 100.f,
+     {{"belly_fat", -50.f}, {"love_handles", -40.f}, {"hip_width", -20.f}, {"neck_fat", -30.f}, {"breast_size", -20.f}, {"breast_round", -10.f}}},
+    {"Athletic", "Fit and toned: low fat, visible muscle, a flat stomach.", -30.f, 35.f, 100.f,
+     {{"belly_fat", -45.f}, {"belly_muscle", 40.f}, {"shoulder_muscle", 45.f}, {"chest_muscle", 40.f}, {"thigh_muscle", 40.f}, {"breast_size", -10.f}, {"breast_round", 10.f}}},
+    {"Bodybuilder", "Big, defined muscle everywhere, very low fat, a little bigger.", -60.f, 90.f, 103.f,
+     {{"chest_muscle", 110.f}, {"shoulder_muscle", 120.f}, {"back_muscle", 110.f}, {"biceps", 100.f}, {"triceps", 100.f},
+      {"thigh_muscle", 100.f}, {"calf_muscle", 80.f}, {"neck_muscle", 70.f}, {"belly_fat", -80.f}, {"love_handles", -80.f},
+      {"belly_muscle", 70.f}, {"breast_size", -40.f}, {"breast_round", -20.f}}},
+    {"Latina Curves", "Full hips, a big round butt, thick thighs and a small waist.", 0.f, 10.f, 100.f,
+     {{"hip_width", 35.f}, {"hip_fat", 15.f}, {"butt_size", 20.f}, {"butt_fat", 15.f}, {"butt_muscle", 20.f}, {"thigh_fat", 10.f}, {"belly_fat", -25.f}, {"love_handles", -15.f}, {"breast_size", 35.f}, {"breast_height", -25.f}, {"breast_round", 10.f}, {"cleavage", 10.f}, {"chest_fat", 10.f}}},
+    {"Hourglass", "Bust and hips in balance, a narrow waist.", 5.f, 0.f, 100.f,
+     {{"hip_width", 30.f}, {"butt_size", 10.f}, {"belly_fat", -35.f}, {"love_handles", -35.f}, {"belly_muscle", 10.f}, {"breast_size", 40.f}, {"breast_height", -25.f}, {"breast_round", 10.f}, {"cleavage", 10.f}}},
+    {"Full Bust", "A large, full, round bust with a defined waist; hips in proportion.", 5.f, 0.f, 100.f,
+     {{"breast_size", 60.f}, {"breast_height", -45.f}, {"breast_round", 15.f}, {"cleavage", 15.f}, {"chest_fat", 20.f}, {"hip_width", 10.f}, {"belly_fat", -20.f}, {"love_handles", -15.f}}},
+    {"Pear", "Narrow shoulders and chest, wide hips and full thighs.", 5.f, 0.f, 100.f,
+     {{"hip_width", 40.f}, {"hip_fat", 15.f}, {"butt_size", 15.f}, {"butt_fat", 10.f}, {"thigh_fat", 25.f}, {"calf_fat", 15.f}, {"shoulder_fat", -20.f}, {"chest_fat", -15.f}, {"breast_size", -15.f}, {"upper_arm_fat", -10.f}}},
+    {"Fitness Model", "Gym-toned: a lifted round butt, strong legs, flat abs.", -20.f, 25.f, 100.f,
+     {{"butt_muscle", 30.f}, {"butt_size", 15.f}, {"thigh_muscle", 40.f}, {"calf_muscle", 25.f}, {"belly_fat", -45.f}, {"belly_muscle", 35.f}, {"hip_width", 15.f}, {"shoulder_muscle", 25.f}, {"breast_size", 5.f}, {"breast_round", 10.f}}},
+    {"Runway Model", "Very slim and long-limbed.", -55.f, -20.f, 101.f,
+     {{"belly_fat", -65.f}, {"love_handles", -60.f}, {"hip_width", -15.f}, {"neck_fat", -50.f},
+      {"thigh_fat", -50.f}, {"breast_size", -30.f}, {"breast_round", -10.f}}},
+    {"Dad Bod", "Soft around the middle, some muscle underneath.", 30.f, 15.f, 100.f,
+     {{"belly_fat", 65.f}, {"belly_round", 50.f}, {"love_handles", 50.f}, {"chest_fat", 30.f}, {"neck_fat", 25.f}, {"thigh_fat", 10.f}, {"breast_size", 15.f}}},
+    {"Heavyset", "Big and heavy all over.", 80.f, 15.f, 102.f,
+     {{"belly_fat", 100.f}, {"belly_round", 85.f}, {"love_handles", 90.f}, {"chest_fat", 80.f}, {"neck_fat", 70.f}, {"thigh_fat", 75.f}, {"upper_arm_fat", 70.f}, {"breast_size", 45.f}, {"breast_height", -40.f}}},
+    {"Strongman", "Huge and powerful: lots of muscle under some fat, a bigger frame.", 45.f, 85.f, 106.f,
+     {{"belly_fat", 65.f}, {"belly_round", 45.f}, {"chest_muscle", 95.f}, {"shoulder_muscle", 100.f}, {"back_muscle", 100.f},
+      {"neck_muscle", 100.f}, {"upper_arm_muscle", 95.f}, {"biceps", 90.f}, {"thigh_muscle", 95.f}, {"calf_muscle", 70.f}, {"breast_size", -20.f}}},
+};
+
+void applyBodyPreset(Shape& s, const BodyPreset& p) {
+    for (int i = 0; i < NC; ++i) {
+        const Control& c = kControls[i];
+        float v = c.kind == 1 ? p.fat : c.kind == 2 ? p.muscle : 0.f;
+        for (const PresetVal& pv : p.vals)
+            if (std::strcmp(pv.key, c.key) == 0) v = pv.v;
+        s.body[i] = std::min(150.f, std::max(c.less ? -100.f : -50.f, v));
+    }
+    const float own = s.own > 0 ? s.own : 1.f;
+    s.size = std::min(std::floor(kMaxSize / own * 100.f), std::max(100.f, p.size));
 }
 void randomFace(Shape& s) {
     for (int i = 0; i < NF; ++i) s.face[i] = kFace[i].random ? snap(rnd(-60.f, 60.f), 5.f) : 0.f;
@@ -1971,6 +2037,34 @@ int buildMenu() {
             ui::refresh();
         });
     };
+    g_presetMenu = ui::create("Body Presets");
+    ui::get(g_presetMenu).rebuild = [](ui::Menu& m) {
+        if (!header(m)) return;
+        const int builtFor = g_who;
+        for (const BodyPreset& p : kBodyPresets) {
+            const BodyPreset* pp = &p;
+            // Compare against the current character only when rebuilding this page.
+            Shape candidate{};
+            candidate.own = cur().own;
+            applyBodyPreset(candidate, p);
+            const bool active = candidate.size == cur().size && std::equal(candidate.body, candidate.body + NC, cur().body);
+            m.action(p.label, std::string(i18n::tr(p.desc)) + " " + i18n::tr("Sets the body sliders and size; face, clothes fit and bounce stay. Fine-tune it on the pages after."),
+                     [pp, builtFor] {
+                         refreshWho(true);
+                         std::string why;
+                         if (!usable(&why)) return (void)util::notify("%s", i18n::tr(why).c_str());
+                         // the other character since the page was built: its Active mark first, then you pick again
+                         if (g_who != builtFor) return ui::refresh();
+                         applyBodyPreset(cur(), *pp);
+                         g_bodyDirty = true;
+                         touch();
+                         ui::refresh();
+                         util::log("bodyshape: preset %s on %s", pp->label, whoName(g_who));
+                         util::notify("Body Shape: %s", i18n::tr(pp->label).c_str());
+                     }).exp();
+            if (active) m.val([] { return i18n::tr("Active"); });
+        }
+    };
     ui::get(g_root).rebuild = [](ui::Menu& m) {
         m.info("Character", "Body Shape works on the story character you play. Jason and Lucia keep separate "
                             "settings, put back every time you play them.", [] { return i18n::tr(status()); });
@@ -1992,6 +2086,7 @@ int buildMenu() {
                [] { g_bodyDirty = true; touch(); }).exp();
         m.toggle("Stand Straight When Taller", &s.stand, "A taller body stands on bent knees in this game. This "
                  "raises the hips and straightens the legs so the feet stay on the ground.", [] { g_bodyDirty = true; touch(); }).exp();
+        m.link("Body Presets", g_presetMenu, "Ready-made body types: Slim, Athletic, Bodybuilder, Latina Curves, Hourglass, Full Bust, Pear and more.").markNew("0.15.0");
         for (int g = 0; g < G_COUNT; ++g) m.link(kGroupName[g], g_groupMenu[g], kGroupDesc[g]);
         m.link("Face Shape", g_faceMenu, "Head, jaw, chin, cheeks, eyes, ears, teeth and neck.");
         m.link("Clothes Fit", g_fitMenu, "Clothes further from the body or closer, in centimetres; shoulder width and arm length.");
