@@ -789,6 +789,7 @@ int buildMenu() {
                 "EXP options use natives whose GTA VI arguments aren't confirmed in game yet. Off: they're locked.", persist)
         .action("Turn Everything Off", "Turns off every Kerosene effect: player, world, visuals, NPCs, freecam, "
                                        "noclip, Spooner Mode and the Sandbox.", [] {
+            remember::beforeOff();
             freecam::ghost(false);
             freecam::setActive(false);
             noclip::off();

@@ -60,6 +60,7 @@ std::wstring stamp() {
 
 // UI fiber: switch every effect off, the way Turn Everything Off does, plus what only a reset undoes.
 void effectsOff() {
+    remember::beforeOff();
     freecam::ghost(false);
     freecam::setActive(false);
     noclip::off();

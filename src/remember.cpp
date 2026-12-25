@@ -210,7 +210,7 @@ ui::Item* findRow(int id, const std::string& key) {
     return found;
 }
 
-void restore() {
+void restore(bool quiet = false) {  // quiet: no notification
     noteNewPages();
     int restored = 0;
     for (int id = 0; id < ui::menuCount(); ++id) {
@@ -292,6 +292,17 @@ void setEnabled(bool on) {
     flush(true);
 }
 
+// Turn Everything Off and Reset Kerosene, just before they switch everything off. Pressed while the options were still
+// waiting to come back, they had nothing to switch off yet, and the options came on a few seconds later. So the options
+// come back now, and are switched off as if the button had been pressed after the restore: what's switched off is
+// forgotten, the rest stays. Not without a player yet: many options need one, so those still come back later.
+void beforeOff() {
+    if (!p.valid() || !game::exists(p)) return;
+    util::log("remember: everything is being switched off before the restore: restoring first");
+    g_restored = true;
+    restore(true);
+    g_nextPoll = 0;  // written on the next tick, without what was switched off
+}
 void forget() {
     g_values.clear();
     // What's on now stays on until the game closes, but isn't remembered: only what changes from here is.
