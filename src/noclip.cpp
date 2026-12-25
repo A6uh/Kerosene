@@ -6,6 +6,7 @@
 // ourselves (so the game can't pull it back). If something else moves it (a teleport, a bookmark), noclip
 // carries on from there. You stay invincible until you land after switching it off, so a high exit can't kill you.
 #include "kerosene.h"
+#include <cmath>
 
 namespace noclip {
 namespace {
@@ -28,6 +29,23 @@ const wchar_t* kStateFile = L"state.ini";
 float stick(SHORT v) {
     float f = float(v) / 32767.f;
     return std::fabs(f) < 0.18f ? 0.f : f;
+double g_stepNext = 0;      // held: the next repeat
+int g_stepKey = 0;          // the key held for it
+void stepSpeed(int dir, double now) {
+    const float was = g_speed;
+    if (dir > 0) g_speed += g_speed < 0.999f ? 0.1f : 0.5f;
+    else g_speed -= g_speed > 1.001f ? 0.5f : 0.1f;
+    g_speed = std::max(0.1f, std::min(10.f, std::round(g_speed * 20.f) / 20.f));
+    if (g_speed != was) g_saveAt = now + 1.0;  // held at a limit it isn't a change: the save doesn't wait for the key
+}
+
+void speedKeys(double now) {
+    if (ui::textInputActive() || ui::capturingKey() || ui::isOpen()) return;
+        stepSpeed(dir, now);
+        g_stepNext = now + 0.4;
+        stepSpeed(dir, now);
+        g_stepNext = now + 0.1;
+    if (g_stepKey && (!ui::keyDown(g_stepKey) || !ownsKey(g_stepKey))) g_stepKey = 0;
 }
 
 void loadPrefs() {
@@ -38,12 +56,25 @@ void loadPrefs() {
     g_speed = std::max(0.1f, std::min(10.f, ini.getf("noclip_speed", g_speed)));
     g_transp = std::max(0, std::min(100, ini.geti("noclip_transparency", g_transp)));
 }
-void savePrefs() {
+bool savePrefs(bool soon = false) {
     util::Ini ini;
     ini.load(util::dataDir() + L"settings.ini");
     ini.setf("noclip_speed", g_speed);
     ini.seti("noclip_transparency", g_transp);
-    ini.save(util::dataDir() + L"settings.ini", nullptr);
+    if (!soon) return ini.save(util::dataDir() + L"settings.ini", nullptr);
+    ini.saveSoon(util::dataDir() + L"settings.ini", nullptr);
+    return true;
+}
+// The speed the keys set is written once it settles, or at once when the flight ends before that.
+void saveSpeed() {
+    if (!g_saveAt) return;
+    g_saveAt = savePrefs() ? 0 : util::now() + 5.0;  // settings.ini can't be written now: again later
+}
+// ViceHook's unload handler, before a reload: a speed that hasn't settled is handed to the writer thread (no waiting here).
+void unloadNow() {
+    if (!g_saveAt) return;
+    g_saveAt = 0;
+    savePrefs(true);
 }
 void saveState(bool on) {
     util::Ini ini;
@@ -111,6 +142,7 @@ void stop() {
     if (!g_on) return;
     letGo();
     g_on = false;
+    saveSpeed();
     saveState(false);
 }
 
@@ -182,6 +214,12 @@ void fly(double now, float dt) {
 }  // namespace
 
 bool active() { return g_on; }
+// Whose the speed keys are is settled here for the whole frame: Noclip starting, the menu or an addon letting go of the
+// keyboard in the middle of it doesn't give one press to a shortcut and to the speed.
+void beginFrame() {
+    // An addon that keeps the keyboard gets its own hotkeys on them, as it was promised (ADDONS.md).
+    const bool mine = g_on && !ui::isOpen() && !input::keyboardCaptured();
+}
 
 void setActive(bool on) {
     if (on && freecam::active()) {
@@ -203,7 +241,7 @@ void toggleRow(ui::Menu& m) {
              "Shift fast. Turn it off to drop where you are.",
              [] { setActive(g_want); })
         .noSave()  // never switched on by itself at a game start (Remember Options)
-        .real("Noclip Speed", &g_speed, 0.1f, 10.0f, 0.1f, "%.1fx", "Base speed 10 m/s times this. Shift x4, Alt x0.25.", [] { savePrefs(); })
+        .real("Noclip Speed", &g_speed, 0.1f, 10.0f, 0.1f, "%.1fx", "Base speed 10 m/s times this. Shift x4, Alt x0.25. Two hotkeys below, or Num + / Num -, change it while flying.", [] { savePrefs(); })
         .integer("Noclip Transparency", &g_transp, 0, 100, 10, "%d%%", "How see-through you and your vehicle are while flying. 0: solid.", [] {
             savePrefs();
             if (g_on) g_nextAlpha = 0;
@@ -212,6 +250,8 @@ void toggleRow(ui::Menu& m) {
 }
 
 void tick(double now, float dt) {
+    static const bool s_unloadHandler = util::onPluginUnload(&unloadNow);
+    (void)s_unloadHandler;
     if (ui::hotkeyPressed(ui::Hotkey::Noclip)) {
         setActive(!g_want);
         if (!freecam::active()) util::notify(g_want ? "Noclip on" : "Noclip off");
@@ -221,6 +261,7 @@ void tick(double now, float dt) {
         util::notify("Noclip off: the freecam is on");
     }
     endLanding(now);
+    if (now >= g_saveAt) saveSpeed();
     if (g_want && !g_on) start();
     if (!g_want && g_on) stop();
     if (!g_on) return;
@@ -236,6 +277,7 @@ void tick(double now, float dt) {
         if (v.valid()) grab(v, me);
         else grab(me, Ped{});
     }
+    speedKeys(now);
     pads::block(VH_BLOCK_KEYBOARD | (ui::isOpen() ? VH_BLOCK_PAD_NAV : 0));  // WASD must not walk or drive
     pads::keepCameraPad(false);  // 0.12.0: nor the left stick and triggers; the right stick still turns the game's camera
     fly(now, dt);
@@ -243,8 +285,8 @@ void tick(double now, float dt) {
 
 void drawHud() {
     if (!g_on || ui::hidden() || ui::isOpen()) return;
-    std::string s = util::fmt("NOCLIP   speed %.1fx   |   WASD move  Space/Ctrl up/down  Shift fast  Alt slow  %s exit",
                               g_speed, ui::keyName(ui::hotkey(ui::Hotkey::Noclip)).c_str());
+    std::string s = util::fmt("NOCLIP   speed %.1fx   |   WASD move  Space/Ctrl up/down  %sShift fast  Alt slow  %s exit",
     float w = float(util::utf8Len(s)) * 0.0125f * 0.56f / ui::winAspect() + ui::PX(24);
     ui::rect(0.5f - w * 0.5f, 0.955f, w, ui::PY(24), 0x0A0713B0);
     ui::rect(0.5f - w * 0.5f, 0.955f, w, ui::PY(2), ui::accent());

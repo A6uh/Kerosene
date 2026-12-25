@@ -2492,9 +2492,10 @@ bool padComboPressed(int combo) { return !textInputActive() && !g_capturing && c
 // B) waits until the menu is closed, so it never moves the menu as well.
 bool hotkeyPressed(Hotkey h) {
     if (textInputActive() || g_capturing) return false;
-    if (h != Hotkey::ReloadPlugins && keyPressed(hotkey(h))) {  // ViceHook runs its own reload key
+    const int vk = hotkey(h);  // looked up once: it isn't free, and this runs for every hotkey every frame
+    if (h != Hotkey::ReloadPlugins && keyPressed(vk) && !noclip::ownsKey(vk)) {  // ViceHook runs its own reload key
         // larp-more-better's Ctrl+F12 (its bug bundle) is its own, not an F12 for a hotkey (0.13.1)
-        if (!(hotkey(h) == VK_F12 && (keyMods(VK_F12) & kModCtrl) && underLarpMoreBetter())) return true;
+        if (!(vk == VK_F12 && (keyMods(VK_F12) & kModCtrl) && underLarpMoreBetter())) return true;
     }
     const int c = padCombo(h);
     if (!c || (isOpen() && (c & kPadNav))) return false;

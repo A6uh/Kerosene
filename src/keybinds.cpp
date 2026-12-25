@@ -471,11 +471,11 @@ void tick(double) {
     for (size_t i = 0; i < g_binds.size() && run < 0; ++i) {
         const Binding& b = g_binds[i];
         if (!canRun(b)) continue;
-        if ((b.vk && ui::keyPressed(b.vk) && ui::keyMods(b.vk) == b.mods) || (b.pad && ui::padComboPressed(b.pad))) run = int(i);
+        if ((b.vk && !noclip::ownsKey(b.vk) && ui::keyPressed(b.vk) && ui::keyMods(b.vk) == b.mods) || (b.pad && ui::padComboPressed(b.pad))) run = int(i);
     }
     for (size_t i = 0; i < g_binds.size() && run < 0; ++i) {
         const Binding& b = g_binds[i];
-        if (!canRun(b) || !b.vk || b.mods || !ui::keyPressed(b.vk)) continue;
+        if (!canRun(b) || !b.vk || b.mods || noclip::ownsKey(b.vk) || !ui::keyPressed(b.vk)) continue;
         const int held = ui::keyMods(b.vk);
         bool other = false;  // a binding for exactly the modifiers held (not runnable now): that press is its, not this one's
         for (const Binding& o : g_binds) other = other || (o.vk == b.vk && o.mods == held);

@@ -5536,6 +5536,15 @@ static int inputRun() {
     printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }
+// Num + / Num - in Noclip (KEROSENE_SIM_NOCLIP=1): noclip_test.cpp
+void noclipTest(WsHarness& h);
+static int noclipRun() {
+    WsHarness h;
+    fillHarness(h);
+    noclipTest(h);
+    for (auto& [name, pe] : g_argMismatch) printf("    %s: pushed %d, expected %d\n", name.c_str(), pe.first, pe.second);
+    CHECK(g_argMismatch.empty(), "every native call pushes the cell count the NativeDB lists");
+}
 // 0.13.5: HUD widgets (KEROSENE_SIM_HUD=1): hud_test.cpp
 bool hudTest(WsHarness& h);
 bool hudFileTest(WsHarness& h);  // KEROSENE_SIM_HUD=2: pictures from pixels through files
@@ -5695,6 +5704,7 @@ int main() {
     if (getenv("KEROSENE_SIM_OUTFITS")) return outfitNamesRun();
     if (const char* pk = getenv("KEROSENE_SIM_PADKEYS")) return padKeysRun(atoi(pk));
     if (const char* kb = getenv("KEROSENE_SIM_KEYBINDS")) return keybindsRun(atoi(kb));
+    if (getenv("KEROSENE_SIM_NOCLIP")) return noclipRun();
     if (const char* w = getenv("KEROSENE_SIM_WINE_RUN")) return wineRun(w);
     if (const char* a = getenv("KEROSENE_SIM_AIM")) return aimRun(atoi(a));
     if (getenv("KEROSENE_SIM_VJUMP")) return vjumpRun();
