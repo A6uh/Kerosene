@@ -629,6 +629,7 @@ void tick(double now) {
             // Kerosene's own hotkey on the same key or combo (its automatic keys can move after "Reset Hotkeys"): its,
             // not both
             if (byKey && settingsm::hotkeyUses(vk, nullptr)) byKey = false;
+            if (byKey && noclip::ownsKey(vk)) byKey = false;  // the noclip speed keys, while flying
             bool byPad = !byKey && pads && ui::padComboPressed(k.now.pad);
             if (byPad && settingsm::hotkeyUsesPad(k.now.pad, nullptr)) byPad = false;
             if (byKey || byPad) {
@@ -638,6 +639,7 @@ void tick(double now) {
                 events.push_back({k.h, uint32_t(KEROSENE_HOTKEY_DOWN)});
             }
         } else {
+            // (a key held as Noclip starts, on a speed key, is let go: Noclip's from then on)
             const bool still = k.byPad ? ui::padComboHeld(k.now.pad) : (k.now.key && g_cur[k.now.key] && !noclip::ownsKey(k.now.key));
             if (!still) {
                 letGo(k, events);

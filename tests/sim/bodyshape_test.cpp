@@ -107,6 +107,7 @@ void bodyshapeTest(int& pass, int& fail, void (*frames)(int)) {
     { int moved = 0; ui::push(chest); for (auto& it : ui::get(chest).items) if (it.f && *it.f != 0.f) ++moved; ui::pop();
       CHECK(moved >= 3, "Random Body moves the sliders (%d on the chest page)", moved); }
     ui::get(root).items[row(root, "Reset Everything")].fn();
+
     // Body Presets: each one marks itself and only itself, stays inside the sliders' limits, and leaves face, fit and
     // bounce alone; a slider moved by hand clears the mark; the other character keeps their own body.
     const int presets = ui::get(root).items[row(root, "Body Presets")].target;
@@ -163,6 +164,7 @@ void bodyshapeTest(int& pass, int& fail, void (*frames)(int)) {
     ui::push(chest); { auto& cf = ui::get(chest).items[row(chest, "Chest Fat")]; *cf.f += 5.f; cf.fn(); } ui::pop();
     CHECK(activeNow().empty(), "moving a slider by hand clears the mark");
     bodyshape::resetAll();
+    ui::refresh();
     frames(150);
     bodyshape::simSet(false, 1);
     ui::pop(); ui::pop();

@@ -38,8 +38,10 @@ constexpr uint64_t kModItemSlotNative = 0xAC7E989CA0303B7Aull;   // (item) -> sl
 constexpr uint64_t kPaintRgbNative = 0xCC9674C536710C5Cull;      // (item, int* r, int* g, int* b) -> bool
 constexpr uint32_t kTraitPaint = 0x03u;
 constexpr size_t kMaxPaintCandidates = 65536;
+
 // The game's bytes at each address used here: the functions' first instructions, and for the data an instruction that
 // reads it. Each is compared before the first call.
+struct Sig { uint32_t rva; uint8_t n; uint8_t b[24]; bool entry = false; };  // entry: a function that's called from here
 const Sig kSigs[] = {
     {uint32_t(kEntityResolveRva), 13, {0x56, 0x48, 0x83, 0xEC, 0x20, 0xE8, 0x96, 0xCC, 0xC7, 0xFF, 0x48, 0x85, 0xC0}, true},
     // the two resolvers start alike and differ in the type hash they ask for
@@ -77,12 +79,30 @@ bool peek(uint64_t p, void* out, size_t n) {
     memcpy(out, reinterpret_cast<const void*>(p), n);
     return true;
 }
-bool executable(uint64_t rva) {
+// A function's start that another mod or the layer has hooked: a jump to code (jmp rel32, or jmp [rip+x]) over its first bytes. The game
+// goes through that hook too, and calling it from here does the same.
+bool hooked(uint64_t at) {
+    uint8_t b[6] = {};
+    if (!peek(at, b, sizeof b)) return false;
+    int32_t rel = 0;
+    uint64_t to = 0;
+    if (b[0] == 0xE9) memcpy(&rel, b + 1, 4), to = at + 5 + rel;
+    else if (b[0] == 0xFF && b[1] == 0x25) {
+        memcpy(&rel, b + 2, 4);
+        if (!peek(at + 6 + rel, &to, 8)) return false;
+    } else return false;
     MEMORY_BASIC_INFORMATION mi;
+    return to && VirtualQuery(reinterpret_cast<void*>(to), &mi, sizeof(mi)) && mi.State == MEM_COMMIT && (mi.Protect & 0xF0);
+}
 bool sigOk(const Sig& s) {
     uint8_t now[24] = {};
     if (peek(g_base + s.rva, now, s.n) && memcmp(now, s.b, s.n) == 0) return true;
+    if (s.entry && s.b[0] != 0xE9 && hooked(g_base + s.rva)) {
+        util::log("vmods: the function at RVA %08X is hooked by another mod or the layer: used through it", s.rva);
+        return true;
+    }
     util::log("vmods: locked: the bytes at RVA %08X don't match", s.rva);
+    return false;
 }
 
 bool check() {
@@ -137,8 +157,11 @@ uint32_t vehicleEcs(const Entity& veh) {
         uint32_t ecs = 0;
         std::memcpy(&ecs, reinterpret_cast<const void*>(vehicle + 0x9C), sizeof(ecs));
         return ecs == UINT32_MAX ? 0 : ecs;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
     }
 }
+
 bool inspect(const Entity& veh, Info* out) {
     *out = Info{};
     if (!check()) return false;
@@ -166,6 +189,14 @@ uint32_t kit(const Info& info) {
     const uint64_t c = info.compC1E ? info.compC1E : info.comp;
     uint32_t k = 0;
     if (!check() || !c || !peek(c + 0x2E0, &k, 4)) return 0;
+    return k;
+}
+// The preset the game put on it last (+0x2E4, 0.15.0, #412): the game's own preset routine compares it with the one
+// asked for before it does anything (0x143815DCB). A street car has the one it was made from.
+uint32_t preset(const Info& info) {
+    const uint64_t c = info.compC1E ? info.compC1E : info.comp;
+    uint32_t k = 0;
+    if (!check() || !c || !peek(c + 0x2E4, &k, 4)) return 0;
     return k;
 }
 
@@ -530,6 +561,7 @@ bool slot(const Info&, uint32_t, uint32_t* out) {  // the slot reader: the simul
     return false;
 }
 uint32_t kit(const Info&) { return sim().on ? sim().kit : 0; }
+uint32_t preset(const Info&) { return 0; }
 bool parts(const Info& info, std::vector<Part>* out) {
     out->clear();
     if (!sim().on || !sim().fitted) return false;
@@ -562,9 +594,10 @@ bool catalog(std::vector<CatalogItem>* out) {
     *out = sim().catalog;
     return sim().on;
 }
+// Outside the functions that return it: as a static in one, the compiler makes one of two versions of the code by chance.
+const std::vector<PaintItem> kNoPaints;
 const std::vector<PaintItem>& paints() {
-    static const std::vector<PaintItem> none;
-    return none;
+    return kNoPaints;
 }
 const PaintItem* nearestPaint(uint32_t, int, int, int) { return nullptr; }
 bool itemColour(uint32_t, uint8_t*, uint8_t*, uint8_t*) { return false; }

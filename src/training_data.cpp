@@ -220,6 +220,7 @@ bool replaceBytes(uintptr_t field, const void *before, const void *after, size_t
 #endif
 }
 } // namespace
+
 // Never Hungry, Xbox 1.0.2.1. See research/training/NOTES.md.
 // This follows the actor's own simulation clock. No wall-clock arithmetic or
 // guessed stats, no direct HP changes and no writes to the HUD or sleep state.

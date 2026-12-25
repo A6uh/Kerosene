@@ -191,6 +191,25 @@ try {
       'Bad.asi': dll({ manifest: { id: `test.bad-meta${6 + n}`, name: 'Bad', version: '1.0.0', api: 4 } }),
       'Kerosene/addons/bad/addon.json': JSON.stringify({ schema: 1, [key]: {} }),
     }, `addon.json whose ${key} isn't an array`);
+  for (const [n, json, why] of [
+    [18, '{"schema":1,"setup_prompts":[{"id":"a","kind":"text","label":"\\uD800"}]}', 'half a surrogate pair'],
+    [19, '{"schema":1,"extra":' + '['.repeat(70) + ']'.repeat(70) + '}', '70 levels of nesting'],
+    [20, '{"schema":1.5}', 'a schema that isn\'t 1'],
+  ])
+    bad(`a${n}`, {
+      'workshop.json': JSON.stringify({ ...addonMeta, id: `test.unread${n}`, version: '1.0.0' }),
+      'Bad.asi': dll({ manifest: { id: `test.unread${n}`, name: 'Bad', version: '1.0.0', api: 4 } }),
+      'Kerosene/addons/bad/addon.json': json,
+    }, `addon.json with ${why}, which the game can't read`);
+  for (const [id, json, want] of [['test.asks', { schema: 1, external_tools: [{ id: 'ffmpeg' }] }, '0.15.0-alpha'], ['test.asks-nothing', { schema: 1 }, '']]) {
+    r = kws('add', store, folder(path.join(up, id), {
+      'workshop.json': JSON.stringify({ ...addonMeta, id, name: id, version: '1.0.0' }),
+      'Asks.asi': dll({ manifest: { id, name: id, version: '1.0.0', api: 3 } }),
+      'Kerosene/addons/asks/addon.json': JSON.stringify(json),
+    }));
+    const got = r.ok && (JSON.parse(fs.readFileSync(path.join(store, 'db.json'), 'utf8')).items[id].versions['1.0.0'].min_kerosene ?? '');
+    check(r.ok && got === want, want ? 'an addon.json that asks for something needs 0.15.0-alpha, on API 1.3 too' : '... and one that asks for nothing needs no version');
+  }
   check(!kws('review', store, 'test.hello-addon', '1.0.0', '--approve').ok, 'an addon can\'t be approved before it\'s scanned');
   check(kws('review', store, 'test.hello-addon', '1.0.0', '--approve', '--without-scan', '--by', 'tester').ok, '... unless the reviewer says so');
 

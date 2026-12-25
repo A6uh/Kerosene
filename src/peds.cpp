@@ -830,6 +830,7 @@ int buildMenu() {
                 [] { settingsm::rebindHotkey(ui::Hotkey::RestoreCharacter); })
         .val([] { return settingsm::hotkeyValue(ui::Hotkey::RestoreCharacter); })
         .right([] { settingsm::clearHotkey(ui::Hotkey::RestoreCharacter); }, "Clear Hotkey")
+        .setsHotkey(ui::Hotkey::RestoreCharacter)
         .markNew("0.11.0");
 
     auto fillCategories = [](ui::Menu& m, bool spawn) {

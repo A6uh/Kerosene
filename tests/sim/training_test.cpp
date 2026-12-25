@@ -23,6 +23,7 @@ void trainingTest(int phase, void (*frames)(int)) {
     struct Fixture {
         uint64_t header[5], entries[3][3], owners[3][16];
         uint32_t prefix[2], records[96];
+        uint64_t mealList[3], array[8];  // Jason's event list, for Never Hungry
         uint64_t eventList[3], events[5 + 2];  // Lucia's event list: {.., array, count}, {.., capacity, .., events from +0x28}
     };
     static Fixture f{};
@@ -133,7 +134,9 @@ void trainingTest(int phase, void (*frames)(int)) {
         f.owners[0][15] = (last << 32) | 10000; // cached meal and sleep times
         const auto list = reinterpret_cast<uintptr_t>(f.mealList);
         std::memcpy(records + 26, &list, sizeof(list));
+        f.mealList[0] = 1;
         f.mealList[1] = reinterpret_cast<uintptr_t>(f.array);
+        f.mealList[2] = 3;
         f.array[0] = 1;
         f.array[1] = 3;
         f.array[2] = 8;

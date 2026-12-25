@@ -545,6 +545,7 @@ BOOL gameFieldSet(Entity, const char* name, double v) {
     if (i < 0 || (v != 0 && v != 1)) return FALSE;
     if (g_simFieldMode == 5 && i == 1) return FALSE;  // the clothing look is refused
     g_simLook[i] = int(v);
+    return TRUE;
 }
 static uint32_t g_simHookVersion = 0x000300;
 uint32_t getHookVersion() { return g_simHookVersion; }
@@ -1982,6 +1983,11 @@ static int heatRun() {
     CHECK(flip("Clothing Icon"), "Clothing Icon while the read fails and the search finds a record");
     frames(30);
     CHECK(g_simLook[1] == 1 && g_simLook[0] == 0 && g_simLook[2] == 0, "the clothing look given back through the fields, not only in the memory record");
+    // the read works again while the search's record is still known: the next switch goes through ViceHook too
+    g_simFieldMode = 1;
+    CHECK(flip("Appearance Icon"), "Appearance Icon once the read works again, the record still known");
+    frames(30);
+    CHECK(g_simLook[0] == 1 && g_simLook[1] == 1 && g_simLook[2] == 0, "the appearance ViceHook hid is given back by ViceHook");
     memset(a, 0, 0xE0);
     g_simFieldMode = 1; g_simFieldTier = 0; frames(120);
     CHECK(*heat::outfitIcon() && *heat::faceIcon() && *heat::carIcon(), "the heat over: every switch back on");
@@ -2011,6 +2017,7 @@ static int heatRun() {
         tap(VK_BACK); frames(3);
     }
     g_simFieldMode = -1;
+    g_simWanted = false;
     printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }
@@ -2052,9 +2059,11 @@ static void testHealBodyguards() {
     CHECK(g_hp[guards[0]] == 150 && open("Heal Bodyguards") && g_hp[guards[0]] == 400,
           "healing is a one-shot command, including from Your Guards");
 }
+
 static int healthRun() {
     g_healthModel = true;
     for (const char* model : {"s_m_x_aa_privatesecurityhighend_00", "s_m_x_aa_privatesecurityhigh_00"})
+        g_pedOk.insert(mkey(model));
     Ent pl; pl.model = PLAYER_KEY; pl.x = 100; pl.y = 200; pl.z = 30; pl.h = 0.5f; W[PLAYER] = pl;
     g_pedOk.insert(PLAYER_KEY);
     printf("== 0.11.0 Fast Health Regeneration and Armour Vest\n");
@@ -4410,6 +4419,7 @@ static void surfaceGripTest() {
     CHECK(sg::ownerOf(key, 123) == 88 && !sg::ownerOf(key, 304) &&
           !sg::sameTarget(key, sg::stamp(88, 124, 3)), "discard old requests on timeout or a change of mode");
 }
+
 static int gripRun() {
     surfaceGripTest();
     Ent pl; pl.model = PLAYER_KEY; pl.x = 100; pl.y = 200; pl.z = 30; pl.h = 0.f; W[PLAYER] = pl;
@@ -4425,6 +4435,7 @@ static int gripRun() {
     CHECK(open("Settings") && selectRow("Turn Everything Off", 80), "Settings > Turn Everything Off");
     tap(VK_RETURN); frames(5);
     CHECK(surfaceGrip::mode == 0, "Surface Grip resets to Original");
+    tap(VK_BACK); frames(3); tap(VK_BACK); frames(3);
     // The pushes since t: how many, and the speed they add up to (m/s, along the car's own down axis).
     struct Push { int n = 0; float dv = 0.f; bool local = true, massRel = true, down = true; };
     auto pushes = [](double t) {
@@ -4733,19 +4744,22 @@ static int aimRun(int phase) {
     W[foe].deleted = false; g_hp[foe] = 200; g_combat.insert({foe, PLAYER});
     frames(60 * 3);
     CHECK(lockIs(foe), "Direct Hit again, Hostile Only (kept for the next start)");
-    // Everyone Ignores You (0.12.1, #207): someone already fighting you stops, and the flag goes to the player's index too.
+    // Everyone Ignores You (0.12.1, #207): someone already fighting you stops. 0.15.0 (#409): the flag goes to your ped, and
+    // passers-by's reactions are blocked every tick.
     printf("== 0.12.1 Everyone Ignores You (#207)\n");
     { const double t = g_simTime;
       tap(VK_F7); frames(5);
       const bool on = open("Player") && open("Health & Abilities") && selectRow("Everyone Ignores You", 60);
       tap(VK_RETURN); frames(60);
       CHECK(on, "Player > Health & Abilities > Everyone Ignores You on");
-      bool index = false; for (auto& c : g_calls) if (c.t >= t && c.name == "SET_EVERYONE_IGNORE_PLAYER" && c.cells.size() >= 2 && c.cells[0] < 32 && c.cells[1] == 1) index = true;
-      CHECK(index, "the flag is set with the player's index (GTA V's argument), not only your ped");
+      bool flag = false; for (auto& c : g_calls) if (c.t >= t && c.name == "SET_EVERYONE_IGNORE_PLAYER" && c.cells.size() == 3 && c.cells[0] == PLAYER && c.cells[2] == 1) flag = true;
+      CHECK(flag, "the flag is set on your ped");
+      const char* block = "SET_BLOCKING_OF_NON_TEMPORARY_EVENTS_FOR_AMBIENT_PEDS_THIS_FRAME";
+      CHECK(countCalls(block, t) > 30 && countCalls("SUPPRESS_SHOCKING_EVENTS_NEXT_FRAME", t) > 30, "#409: passers-by's reactions blocked every tick");
       CHECK(!g_combat.count({foe, PLAYER}), "the one fighting you has stopped (its tasks cleared, you off its targets)");
       const double t2 = g_simTime; tap(VK_RETURN); frames(30);
-      bool off = false; for (auto& c : g_calls) if (c.t >= t2 && c.name == "SET_EVERYONE_IGNORE_PLAYER" && c.cells.size() >= 2 && c.cells[0] < 32 && c.cells[1] == 0) off = true;
-      CHECK(off, "off: given back, in both forms");
+      bool off = false; for (auto& c : g_calls) if (c.t >= t2 && c.name == "SET_EVERYONE_IGNORE_PLAYER" && c.cells.size() == 3 && c.cells[0] == PLAYER && c.cells[2] == 0) off = true;
+      CHECK(off && countCalls(block, g_simTime - 0.2) == 0, "off: given back, and nothing blocked any more");
       tap(VK_F7); frames(5); }
     printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
@@ -5544,6 +5558,8 @@ static int noclipRun() {
     noclipTest(h);
     for (auto& [name, pe] : g_argMismatch) printf("    %s: pushed %d, expected %d\n", name.c_str(), pe.first, pe.second);
     CHECK(g_argMismatch.empty(), "every native call pushes the cell count the NativeDB lists");
+    printf("\n%d passed, %d failed\n", g_pass, g_fail);
+    return g_fail ? 1 : 0;
 }
 // 0.13.5: HUD widgets (KEROSENE_SIM_HUD=1): hud_test.cpp
 bool hudTest(WsHarness& h);
@@ -5659,7 +5675,10 @@ static int shoelessRun() {
           "a pending save gets first use of the chosen footwear");
     wardrobe::testRestoreStoryOutfit();
     CHECK(!on() && wardrobe::saveWritePending(lead), "Restore Story Outfit cancels the toggle and preserves its save");
+    printf("\n%d passed, %d failed\n", g_pass, g_fail);
+    return g_fail ? 1 : 0;
 }
+
 int main() {
     for (auto& n : kNDB) g_ndb[n.id] = &n;
     if (getenv("KEROSENE_SIM_SHOELESS")) return shoelessRun();
@@ -6565,6 +6584,7 @@ int main() {
             CHECK(wears(pubic) && notedSince("1 of 1 layers back on", m) && layersFile().empty(), "Body Layers: Put All Back: the layer is back, body_layers.ini empty (%s)",
                   metaped::list(metaped::simLook).c_str());
             metaped::removeItem(Ped{}, pubic, nullptr); metaped::removeItem(Ped{}, freckles, nullptr); frames(5);
+        }
         {   // Clothes Only (Syarx): a saved outfit brought back the hair, makeup, body layers and body it was saved with. With
             // Clothes Only on, Save Current As keeps clothing and accessories only (marked only:clothes), and wearing it
             // changes only those; while the switch is on an older outfit (every piece, 1:1) leaves the rest alone too.

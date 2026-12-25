@@ -35,6 +35,8 @@ struct WeightLock {
     bool locked = false;
     int target = 0;  // the tier kept, 0..3
     bool owed = false;  // the last write didn't finish (the tier can be in with its attribute still to do): tried again
+    int fights = 0;     // put back this many times within 3 s of each other: another mod sets it too
+    double putAt = -100;
 } weightLocks[2];
 bool loaded = false;
 double nextCheck = 0;
@@ -63,6 +65,7 @@ void save() {
             ini.seti(k + "points", s.target.points);
             ini.seti(k + "sessions", s.target.sessions);
         }
+    for (int who = 0; who < 2; ++who)
         if (weightLocks[who].locked)
             ini.seti(std::string(who ? "lucia" : "jason") + ".weight.tier", weightLocks[who].target);
     if (!ini.save(path(), "# Kerosene training locks\n"))
@@ -89,8 +92,11 @@ void load() {
                 settings[who][skill].target = value;
             }
         }
+    for (int who = 0; who < 2; ++who) {
         int tier = -1;
         if (wholeNumber(ini.get(std::string(who ? "lucia" : "jason") + ".weight.tier"), tier) && tier <= training::kTopWeight)
+            weightLocks[who].locked = true, weightLocks[who].target = tier;
+    }
 }
 bool onPage() {
     if (!ui::isOpen())
@@ -105,6 +111,7 @@ bool anyLocked() {
                 return true;
     for (const auto &lock : weightLocks)
         if (lock.locked)
+            return true;
     return false;
 }
 void unavailable() {
@@ -127,6 +134,8 @@ void change(int who, training::Skill skill, bool levelChanged) {
         save();
     }
     readouts[who].at = -1;
+    ui::refresh();
+}
 void changeWeight(int who) {
     int tier = -1;
     if (!training::readWeight(who, tier))
@@ -147,7 +156,9 @@ void toggleWeight(int who) {
     auto &lock = weightLocks[who];
     if (lock.locked && !training::readWeight(who, lock.target)) {
         lock.locked = false;
+        return unavailable();
     }
+    save();
     ui::refresh();
 }
 void toggle(int who, training::Skill skill) {
@@ -325,6 +336,8 @@ void updateBody(int who) {
         }
         util::log("training: body update %s", state == 0 ? "handled" : state == 1 ? "still waiting" : "not known");
         util::notify(state == 0 ? "Body updated" : "The body changes the next time you sleep or load a save");
+        readouts[who].at = -1;
+        ui::refresh();
     });
 }
 void addSkill(ui::Menu &m, int who, training::Skill skill, training::Value current) {
@@ -362,14 +375,17 @@ int buildMenu() {
                 addSkill(m, who, training::Strength, str);
                 addSkill(m, who, training::Cardio, card);
                 addSkill(m, who, training::Focus, focus);
+                int tier = -1;
                 if (training::readWeight(who, tier)) {
                     weightTiers[who] = tier + 1;
                     m.integer("Weight Tier", &weightTiers[who], 1, training::kTopWeight + 1, 1, "%d",
                               "This character's weight, 1 (lightest) to 4 (heaviest), as the game has it. The body type "
                               "and weight value follow.", [who] { changeWeight(who); })
+                        .markNew("0.15.0")
                         .toggle("Lock Current Weight", &weightLocks[who].locked,
                                 "Keep this weight tier between sessions. Changing the tier here updates what's kept.",
                                 [who] { toggleWeight(who); })
+                        .markNew("0.15.0");
                 }
                 m.action("Max Out Training", "Strength, cardio and focus to level 4, the highest workouts give. Max "
                          "health and stamina rise with them.", [who] { maxOut(who); });
@@ -383,11 +399,16 @@ int buildMenu() {
                     if (s.locked)
                         m.toggle(lockLabels[skill], &s.locked, "Turn off this saved lock.", [=] { toggle(who, skill); });
                 }
+                if (weightLocks[who].locked)
                     m.toggle("Lock Current Weight", &weightLocks[who].locked, "Turn off this saved lock.",
                              [who] { toggleWeight(who); });
             }
             healthRows(m, who);
+            if (playingAs() == who)
                 m.action("Update Body Now", "Shows your new strength or weight on your body, no reload needed. The camera "
+                         "makes a short character switch where you stand.", [who] { updateBody(who); }).markNew("0.15.0");
+            else
+                m.info("Updating body appearance",
                        "Play as this character and use Update Body Now, or save once and reload that same save.");
         };
     }
@@ -417,6 +438,8 @@ void tick(double now) {
         for (auto skill : skills)
             if (settings[who][skill].locked)
                 wanted |= 1u << who;
+        if (weightLocks[who].locked)
+            wanted |= 1u << who;
     }
     // Never Hungry shares the incremental search. With it off the usual idle path does no extra lookups.
     const bool nutrition = player::state().neverHungry;
@@ -442,9 +465,29 @@ void tick(double now) {
         ui::refresh();
     if (!located)
         return;
+    for (int who = 0; who < 2; ++who) {
+        auto &lock = weightLocks[who];
+        const bool showing = onPage() && ui::currentMenu() == pages[who];
+        int tier = -1;
         if ((!lock.locked && !showing) || !training::readWeight(who, tier))
             continue;
         if (lock.locked && (tier != lock.target || lock.owed)) {  // the game moved a locked tier: put back
+            if (tier != lock.target) {
+                lock.fights = now - lock.putAt < 3.0 ? lock.fights + 1 : 1;
+                lock.putAt = now;
+                if (lock.fights >= 4) {
+                    // The game changes it once in hours. An addon that keeps the weight too (Heavy Weight) counted every
+                    // put-back as more fat, once a second (Ashton's log, 2026-12-22).
+                    lock.locked = lock.owed = false;
+                    lock.fights = 0;
+                    save();
+                    util::log("training: %s's weight is changed again each time it's put back: Lock Current Weight off", names[who]);
+                    util::notify("Another mod keeps changing %s's weight: Lock Current Weight is off", i18n::tr(names[who]).c_str());
+                    if (onPage())
+                        ui::refresh();
+                    continue;
+                }
+            }
             lock.owed = !training::writeWeight(who, lock.target);
             if (!lock.owed)
                 tier = lock.target;

@@ -53,6 +53,7 @@ Each item also has its own **Auto-Update** switch. `workshop_consent` is the yes
 | Path (in the mods folder) | What |
 |---|---|
 | `Kerosene\workshop\installed.json` | What the Workshop installed, file by file, with each file's SHA-256 |
+| `Kerosene\workshop\pending-actions.json` | Declarative game patches, external tool requests and setup prompts from an addon's optional `addon.json`, written down for a setup program to apply or restore outside the game. No Kerosene Setup reads it yet |
 | `Kerosene\workshop\cache\` | The last good catalog, its signature and ETag; `thumbs\` (pictures) |
 | `Kerosene\workshop\themes\<id>\` | Installed themes |
 | An addon's own files | Where its release zip puts them: `HeavyWeight.asi` beside Kerosene.asi, `Kerosene\addons\heavy-weight\...`, `Multi\settings.ini` |
@@ -107,6 +108,8 @@ loose game-file override), optional shared external tools (`ffmpeg`, `yt-dlp`), 
 include a declarative `Kerosene/addons/<folder>/addon.json` (`"schema": 1`, with `game_patches`, `external_tools`, and
 `setup_prompts`), one per addon. Kerosene never modifies game files or runs installers in-game: it validates the paths, flags target
 conflicts, and stages the intent in `Kerosene\workshop\pending-actions.json` (and switches `game_patches` to `"restore"`
+when the addon is removed) for a setup program outside the game. **No Kerosene Setup does this yet**, so for now tell
+players on your page how to do these steps by hand. A public repository earns the listing the *Open source* badge and makes the
 team's check quick.
 
 ## Running the Workshop

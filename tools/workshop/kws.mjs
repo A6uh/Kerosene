@@ -144,6 +144,8 @@ function addonPathWhy(p) {
   if (l.startsWith('kerosene/') && (!l.startsWith('kerosene/addons/') || l.split('/').length < 4)) return 'an addon\'s files in Kerosene\'s folder go in Kerosene/addons/<its folder>/';
   if (ext === '.dll' && SYSTEM_DLLS.has(l.slice(0, -4))) return 'a DLL named like one of Windows\' or the game\'s';
   return '';
+}
+
 function validMetaId(id) {
   return typeof id === 'string' && /^[A-Za-z0-9._-]{1,64}$/.test(id);
 }
@@ -206,12 +208,28 @@ function findDuplicateJsonKey(text) {
     return null;
   };
   return scanValue();
+}
+// What JSON.parse takes and Kerosene's json.cpp doesn't: half a surrogate pair, a number out of range, more than 64 levels.
+function gameCantRead(v, depth = 0) {
+  if (depth > 64) return 'nested more than 64 levels deep';
+  if (typeof v === 'string') return /\p{Surrogate}/u.test(v) ? 'half of a surrogate pair (\\uD800 to \\uDFFF) in a text' : '';
+  if (typeof v === 'number') return Number.isFinite(v) ? '' : 'a number out of range';
+  if (!v || typeof v !== 'object') return '';
+  for (const [k, x] of Object.entries(v)) {
+    const why = gameCantRead(k) || gameCantRead(x, depth + 1);
+    if (why) return why;
+  }
+  return '';
+}
+// Checks an addon.json; true when it asks for anything (a patch, a tool or a prompt).
 function checkAddonMeta(text, file, have, review) {
   const clean = text.replace(/^\uFEFF/, '');
   let meta;
   try { meta = JSON.parse(clean); } catch (e) { fail(`${file} isn't valid JSON: ${e.message}`); }
   const dup = findDuplicateJsonKey(clean);
   if (dup !== null) fail(`${file}: duplicate JSON key "${dup}"`);
+  const unread = gameCantRead(meta);
+  if (unread) fail(`${file}: Kerosene can't read it: ${unread}`);
   if (!meta || typeof meta !== 'object' || Array.isArray(meta)) fail(`${file} must be a JSON object`);
   if (meta.schema !== 1) fail(`${file}: schema must be 1`);
   const baseDir = file.slice(0, file.lastIndexOf('/') + 1).toLowerCase();
@@ -258,6 +276,7 @@ function checkAddonMeta(text, file, have, review) {
         fail(`${file}: setup_prompts "${pr.id}" has invalid target_file "${pr.target_file}"`);
     }
   }
+  return ['game_patches', 'external_tools', 'setup_prompts'].some((k) => meta[k]?.length);
 }
 
 // ---- PNG: dimensions, and a full read (every chunk's CRC; the image data inflates) -------------------------------------
@@ -661,6 +680,7 @@ async function cmdAdd(storeDir, folder, opt) {
           if (addonMeta) fail(`${addonMeta} and ${f.path}: an addon has one addon.json at most`);
           addonMeta = f.path;
           if (f.buf.length > (256 << 10)) fail(`${f.path} is ${(f.buf.length / 1024).toFixed(0)} KB: addon.json is at most 256 KB`);
+          addonAsks = checkAddonMeta(text, f.path, have, review);
         }
       }
     }
@@ -670,6 +690,7 @@ async function cmdAdd(storeDir, folder, opt) {
   if (usesNewDataExt) {
     warnings.push(`uses .lsix/.bc1 files: Kerosene builds before ${DATA_EXT_KEROSENE} skip items with these extensions when reading the catalog`);
   }
+  if ((usesNewDataExt || addonAsks) && (!meta.min_kerosene || cmpVersion(meta.min_kerosene, DATA_EXT_KEROSENE) < 0)) meta.min_kerosene = DATA_EXT_KEROSENE;
 
   let thumb = '';
   if (thumbRel) {

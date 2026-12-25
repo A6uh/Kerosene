@@ -13,6 +13,7 @@
 // the Studio's pages. Undo and Redo (also Ctrl+Z and Ctrl+Y on any Studio page) go back up to 50 changes; a held
 // slider is one change. A theme the Studio made says so on its first line, and Edit This Theme changes it in place.
 #include "kerosene.h"
+#include "theme_delete.h"
 
 #include <algorithm>
 #include <cmath>
@@ -1234,7 +1235,7 @@ void buildPart(ui::Menu& m) {
         };
         m.integer("Corners", &s.i, 0, 41, 1, "%d px", descOf("Rounded corners (Pill: fully round).", key("radius")), write)
             .noSave()
-            .val([&s] { return s.i == 0 ? std::string("Square") : s.i >= 41 ? std::string("Pill") : util::fmt("%d px", s.i); });
+            .val([&s] { return s.i == 0 ? i18n::tr("Square") : s.i >= 41 ? i18n::tr("Pill") : util::fmt("%d px", s.i); });
         m.list("Which Corners", &s.i2, {"All Four", "Top Two", "Bottom Two", "Left Two", "Right Two"},
                descOf("Which corners are rounded.", key("radius")), write).noSave();
     }
@@ -1541,11 +1542,21 @@ void deleteStudioTheme(const std::string& file) {
     if (ec) return util::notify("Couldn't read the theme folder");
 #else
     const fs::path folder(simPath(src.c_str()));
+#endif
+    const themedelete::Result done = themedelete::removeTheme(folder);
+    if (done.why)
+        util::log("theme: deleting %s: %s: error %d (%s); %d file(s) left, folder %s", file.c_str(), done.whyFile.c_str(),
+                  done.why.value(), done.why.message().c_str(), done.left, done.folderLeft ? "left" : "gone");
+    if (!done.deleted) return util::notify("Couldn't delete the theme (Windows error %d). Nothing was deleted.", done.why.value());
     g_s.dirty = false;  // Don't save pending edits back into the deleted folder.
     endSession();
     ui::settings.accent = ui::Settings{}.accent;
+    ui::reloadThemes();
+    settingsm::save();
+    if (done.left) util::notify("Theme deleted. Files still in use go when you next start the game.");
     else util::notify("Theme permanently deleted");
 }
+
 void buildMain(ui::Menu& m) {
     begin(m, g_main);
     const int worn = ui::settings.accent;
@@ -1607,6 +1618,7 @@ void buildMain(ui::Menu& m) {
         .val([] { return g_lastExport; });
     m.action("Open Exports Folder", "Opens Kerosene\\exports in Windows, where Export as Workshop Theme puts its zips.", openExports);
     m.action("Delete This Theme", "Press twice within 4 seconds to permanently delete this theme folder and all its files. This cannot be undone.",
+             [file = g_s.file] { deleteStudioTheme(file); }).markNew("0.15.0");
     m.info("Saved", util::fmt("Saved a second after every change, to %s. Kerosene\\themes\\README.txt has "
            "every key, to change the file by hand too.", util::toUtf8(g_s.path).c_str()), [] {
         return g_s.failed ? i18n::tr("Couldn't save") : g_s.dirty ? i18n::tr("Saving...") : i18n::tr("Saved");
@@ -1670,6 +1682,13 @@ void flush() {
 
 int buildMenu() {
     if (g_main >= 0) return g_main;
+    // What a deleted theme left behind because it was still in use (Delete This Theme).
+#ifdef _WIN32
+    const std::filesystem::path themes(ui::themesFolder());
+#else
+    const std::filesystem::path themes(simPath(ui::themesFolder().c_str()));
+#endif
+    if (const int n = themedelete::sweep(themes)) util::log("theme: finished deleting %d theme folder(s)", n);
     g_main = ui::create("Theme Studio");
     auto setup = [](int id, std::function<void(ui::Menu&)> fn) {
         ui::Menu& m = ui::get(id);

@@ -39,6 +39,7 @@
 //   - the regions the last records were in are searched first, so the next heat's records turn up at once.
 //   - a request while a search runs joins it (one more search after it) instead of "still looking".
 // Clear Wanted Level (player.cpp) asks for the heat with clearAsync and goes on: it doesn't wait for the search either.
+//
 // ViceHook 0.29.0 has the heat as game fields (police.heat_tier, police.known_look.appearance / .clothing / .vehicle:
 // its heatfields.cpp walks the game's own table, no memory scan). When they're there they are used instead of the
 // search, and the search below stays as the fallback for an older ViceHook, another game build, or a field call that
@@ -369,7 +370,9 @@ bool fieldPass() {
     g_out.done = g_out.viaFields = true;
     g_heatUnseen = false;
     g_searching = true;  // pump answers it next frame
+    return true;
 }
+
 void startSearch() {
     if (g_stop) return;
     if (fieldPass()) return;
@@ -445,6 +448,8 @@ void pump(double now) {
     g_searching = false;
     if (!end.viaFields)
         util::log("heat: path = memory search: searched %llu MB in memory in %.2f s (%llu MB not in memory left out): %d candidate(s), %d police record(s)",
+                  (unsigned long long)(end.mem.searched >> 20), end.secs, (unsigned long long)(end.mem.left >> 20), end.mem.candidates,
+                  end.records);
     if (g_stop) return;
     if (g_again) {  // a request came during it: its records may be where this one had already been
         g_again = false;
@@ -466,7 +471,8 @@ void icons() {
     if (!supported()) { g_outfitIcon = g_faceIcon = g_carIcon = true; return; }
     if (busy()) { g_iconsReq = true; return; }  // applied when the search ends, as the switches are then
     forgetGone(false);
-    if (!g_recs.empty()) {
+    // Not while a field heat is on: ViceHook may have a look it hid, which the records here can't give back.
+    if (!g_recs.empty() && !g_fieldHeat && !g_heatUnseen) {
         applyIcons();
         notifyIcons();
         return;
@@ -516,6 +522,7 @@ void clearIdentification() {
 
 std::string levelText() {
     if (busy()) return "...";
+    double tier = 0;
     if (fieldsWhy().empty() && fieldGet(kTierField, &tier)) return tier > 0 ? util::fmt("%d", int(tier)) : std::string("-");
     int h = 0;
     for (const Rec& r : g_recs) h = std::max(h, level(r.at));

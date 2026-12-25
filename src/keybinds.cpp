@@ -225,6 +225,9 @@ void startAdd() {
         if (menu == g_menu || menu == g_editMenu) return util::notify("Key Bindings' own rows can't be bound");
         if (!ui::runnable(it) || it.key.empty())
             return util::notify("%s can't be bound: it only shows something", it.label.c_str());
+        // 0.15.0 (#411): a key on such a row opened its page and waited for a key each time, instead of doing what it says.
+        if (it.hotkeyRow >= 0) return util::notify("%s is a hotkey: press Enter on its row and pick the key there", it.label.c_str());
+        if (!it.offWhy.empty()) return util::notify("%s: %s", it.label.c_str(), it.offWhy.c_str());  // 0.15.0: off, and why
         if (it.badge == ui::Badge::NA) return util::notify("%s: not available in this game build", it.label.c_str());
         Binding b;
         b.page = ui::pageName(menu);
@@ -486,6 +489,8 @@ void tick(double) {
     const auto at = locate(b);
     util::log("keybinds: %s -> %s%s", inputText(b).c_str(), describe(b).c_str(), at.first < 0 ? " (not in the menu now)" : "");
     if (at.first < 0) return util::notify("%s: %s isn't in the menu now", inputText(b).c_str(), describe(b).c_str());
+    // 0.15.0 (#411): one saved before on Open / Close Menu opens the menu, as its name says, not the page to change its key.
+    if (ui::get(at.first).items[size_t(at.second)].hotkeyRow == int(ui::Hotkey::Menu)) return ui::open();
     ui::runRow(at.first, at.second);
 }
 

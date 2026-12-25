@@ -32,7 +32,7 @@ namespace resetkero {
 namespace {
 constexpr double kConfirm = 5.0;  // seconds to press a reset again
 const wchar_t* const kSettingsFiles[] = {L"settings.ini", L"training.ini", L"bodyshape.ini", L"body_layers.ini",
-                                        L"drivetrain.ini", L"drivetrain_vehicles.ini"};
+                                        L"drivetrain.ini", L"drivetrain_vehicles.ini", L"vehicle_tunes.ini"};
 
 int g_armed = -1;           // which action was pressed once (0 everything, 1 settings, 2 characters)
 double g_armedAt = 0;
@@ -75,9 +75,11 @@ void effectsOff() {
     drive::off();
     vautodrive::reset();
     vehicles::reset();  // 0.14.1: Indestructible, Auto Repair (#266, #275), Engine Power and Top Speed Boost (#320)
+    keroradio::switchOff();
     aimassist::off();
-    addons::event(KEROSENE_EVENT_EFFECTS_OFF);
     surfaceGrip::off();
+    wardrobe::alwaysShoelessOff();
+    addons::effectsOff();  // 0.15.0: what addons changed goes back, then they're told
 }
 
 // UI fiber: the settings files moved aside and Kerosene reloaded. False when nothing could be moved.
@@ -145,6 +147,7 @@ void characters(bool thenSettings) {
     if (!posted) {
         g_busy = false;
         util::notify("%s", i18n::tr("Reset Kerosene: busy, try again in a moment").c_str());
+        return;
     }
     // Only once the job is taken (it runs later, on the worker), so a refused reset leaves the locks on and saved as they
     // were. With the settings too, training.ini isn't written: it's backed up with its locks.

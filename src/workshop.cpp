@@ -316,7 +316,7 @@ std::string targetOf(const Item& it, const std::string& path, bool preview = fal
 }
 bool newer(const std::string& a, const std::string& b) { return updates::newer(a, b); }
 // The Kerosene download this game runs: "victory-darner" or "larp" (the website's two zips and its listings' targets).
-const char* myTarget() { return ui::layer() == ui::Layer::Victory || ui::layer() == ui::Layer::Darner ? "victory-darner" : "larp"; }
+const char* myTarget() { return ui::layer() == ui::Layer::Larp || ui::layer() == ui::Layer::Vodka || ui::layer() == ui::Layer::Shadder ? "larp" : "victory-darner"; }
 // No targets: made for either. Only a warning: the author may just not have said.
 bool madeForThis(const Item& it) {
     return it.targets.empty() || std::find(it.targets.begin(), it.targets.end(), myTarget()) != it.targets.end();
@@ -1070,7 +1070,10 @@ bool stagePendingActionsForRemove(const Record& r) {
         if (!savePendingActions(root)) return false;
         util::log("workshop: %s updated pending-actions.json for removal/restore", r.id.c_str());
     }
+    return true;
 }
+
+// =======================================================================================================================
 //  lookups
 // =======================================================================================================================
 const Item* findItem(const std::string& id) {
@@ -1140,7 +1143,8 @@ std::vector<std::string> addonIdsFor(const std::vector<File>& files) {
             if (f.path.find_first_of("/\\") == std::string::npos && util::lower(f.path) == util::lower(l.file)) ids.push_back(l.id);
     return ids;
 }
-// What a config file is: kept when the player changed it (an update or Remove leaves their settings alone).
+// What a config file is: kept when the player changed it (an update or Remove leaves their settings alone). path: from
+// the mods folder, as a record has it.
 bool configFile(const std::string& path) {
     // Kerosene/addons/<folder>/addon.json is reviewed package metadata, never a player-edited config file.
     if (isAddonMetaPath(path)) return false;
@@ -1149,7 +1153,7 @@ bool configFile(const std::string& path) {
 }
 // A settings file the player changed since the Workshop put it there (its hash isn't the recorded one). Worker thread.
 bool edited(const std::wstring& abs, const File& recorded) {
-    if (!configFile(util::toUtf8(abs)) || recorded.sha.empty()) return false;
+    if (!configFile(recorded.path) || recorded.sha.empty()) return false;
     uint8_t h[32];
     return wcrypto::sha256File(abs, h, nullptr) && wcrypto::hex(h, 32) != recorded.sha;
 }
@@ -1617,6 +1621,7 @@ void beginInstall(const Job& job) {
         r.autoUpdate = g_autoFlags.count(r.id) ? g_autoFlags[r.id] : true;
         for (const Plan::F& f : plan.files) r.files.push_back(File{f.target, f.pkg.sha, f.pkg.size});
         g_installed[r.id] = r;
+        g_revokedSaid.erase(r.id);  // another version: if this one is taken off too, that is acted on and said as well
         g_autoFlags[r.id] = r.autoUpdate;
         saveInstalled();
         // The old files kept aside go now (a loaded one stays until the next start).
@@ -1652,6 +1657,7 @@ void beginInstall(const Job& job) {
                                                 : "Workshop: %s %s is in place: press ViceHook's reload key (Insert) to start it",
                              r.name.c_str(), r.version.c_str());
                 if (stageRes == PendingStageResult::Staged)
+                    util::notify("Workshop: %s also asks for changes Kerosene doesn't make itself (game files, extra tools or settings): see its page on kerosene.gg", r.name.c_str());
                 else if (stageRes == PendingStageResult::Failed)
                     util::notify("Workshop: couldn't save pending setup actions for %s (ViceHook.log)", r.name.c_str());
             } else if (stageRes == PendingStageResult::Failed) {

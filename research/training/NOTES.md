@@ -70,6 +70,7 @@ hunger status itself. A suspended simulation (+0x58) or an unverified record ski
 
 Only a positive balance and a pending +1 are cleared. Deficits, pending losses, current weight, sleep and food
 effects are left alone. A gain already applied before a poll stays applied. Switching off stops further writes.
+
 ## The visible body without a reload (after worldsmith by worldsmithh, core/src/body.rs)
 
 The game builds the body when it dresses the character. physique +0x70 points to a list {+0x08 array, +0x10 count}, the
@@ -78,6 +79,7 @@ the owner's +0x58 is not zero while the game holds the body (a mission), and the
 the event and starts a switch to yourself in place (0x0D8AD85198086247; 64 bytes: from, to, model, 0, heading, indoors, 0),
 stopped at stage 7 (state 0xCED1E23992A1AA21, stop 0xF96536DD12A0B022). ViceHook.log says `body update handled` when the
 event left the list. Checked in game (2026-12-21).
+
 ## Search cost
 
 The search runs for an open Training Levels page, a lock or Never Hungry. It covers up to 64 MiB of the arena, 1 MiB

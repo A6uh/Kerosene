@@ -107,4 +107,28 @@ void noclipTest(WsHarness& h) {
     CHK(opened && !ui::isOpen() && near(saved(), slow), "the menu's key on Num + opens and closes it while flying, the speed stays (%.2f)", saved());
     ui::settings.keys[int(ui::Hotkey::Menu)] = menuKey;
     noclip::setActive(false); frames(5);
+    // The two hotkeys: . and , unless changed, only while flying; picked keys, and Num - picked for Faster.
+    const int fast = int(ui::Hotkey::NoclipFaster);
+    CHK(ui::hotkey(ui::Hotkey::NoclipFaster) == VK_OEM_PERIOD && ui::hotkey(ui::Hotkey::NoclipSlower) == VK_OEM_COMMA, "the speed hotkeys are . and ,");
+    CHK(!settingsm::hotkeyUses(VK_OEM_PERIOD, nullptr) && !ui::hotkeyUsesKey(VK_OEM_PERIOD), "not flying: . isn't taken");
+    noclip::setActive(true); frames(80);
+    const float at = saved();
+    tap(VK_OEM_PERIOD); frames(80);
+    CHK(saved() > at + 0.05f && ui::hotkeyUsesKey(VK_OEM_PERIOD), ". is faster (%.2f, was %.2f)", saved(), at);
+    tap(VK_OEM_COMMA); frames(80);
+    CHK(near(saved(), at), ", is slower (%.2f)", saved());
+    ui::settings.keys[fast] = 'J';
+    tap('J'); frames(80);
+    CHK(saved() > at + 0.05f, "a picked key works (%.2f)", saved());
+    tap(VK_OEM_PERIOD); frames(80);
+    const float before = saved();
+    ui::settings.keys[fast] = VK_SUBTRACT;
+    tap(VK_SUBTRACT); frames(80);
+    CHK(saved() > before + 0.05f, "Num - picked for Faster only makes you faster (%.2f, was %.2f)", saved(), before);
+    ui::settings.keys[fast] = 0;
+    ui::settings.keys[int(ui::Hotkey::CleanMode)] = VK_OEM_PERIOD;
+    CHK(ui::hotkey(ui::Hotkey::NoclipFaster) == 0, "another hotkey on .: Noclip Faster has no key");
+    ui::settings.keys[int(ui::Hotkey::CleanMode)] = 0;
+    noclip::setActive(false); frames(5);
+#undef CHK
 }

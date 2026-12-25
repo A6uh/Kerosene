@@ -62,6 +62,19 @@ void listen() {
                 Sleep(35);
             }
             attached = false;
+            // No new contacts first, then time for one already in the callback to leave it: freeing the hook's code under
+            // a physics thread would crash the game.
+            if (!hook.disable()) {
+                // Still installed: its code and this module stay. The callback does nothing without a request.
+                request = 0;
+                fault = true;
+                new SafetyHookMid(std::move(hook));  // never freed
+                HMODULE pin = nullptr;
+                GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                                   reinterpret_cast<LPCWSTR>(&contact), &pin);
+                return;
+            }
+            Sleep(150);
             hook.reset();
             return;
         }
@@ -106,6 +119,8 @@ void init(HMODULE module) {
     image = uintptr_t(getGameBase());
     add(module,shutdown);
     supported = true;
+}
+bool usable() { return supported; }
 void cancel() {
     if (request.exchange(0)) {
         util::log("Surface grip: stopped. contacts=%u changed=%u rejected=%u", samples.load(), overrides.load(), rejected.load());

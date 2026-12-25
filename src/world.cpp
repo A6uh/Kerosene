@@ -96,6 +96,7 @@ Area gather(float r, size_t cap, int hops) {
     };
     for (const Ped& p : game::nearbyPeds(r, int(cap))) addOnce(a.peds, p, cap);
     for (const Vehicle& v : game::nearbyVehicles(r, int(cap))) addOnce(a.vehs, v, cap);
+    // Also when those two see far (0.15.0): some traffic has no script handle until something asks for it, and isn't in them.
     for (size_t i = 0; i < a.peds.size() && hops > 0 && a.peds.size() < cap; ++i, --hops) {
         const Ped src = a.peds[i];
         if (!game::exists(src)) continue;
@@ -332,6 +333,7 @@ template <typename T>
 std::vector<std::string> names(const T& arr) { return std::vector<std::string>(std::begin(arr), std::end(arr)); }
 }  // namespace
 
+namespace {
 // ---- Mission: Auto-Skip When You Fail, Skip Cutscenes ----
 // The game's own skip inputs, pressed for you (the inputs and their timing follow worldsmith by worldsmithh; the fade and
 // give-up checks for cutscenes follow palmline by Raxu14: see release/THIRD-PARTY.txt).
@@ -373,6 +375,7 @@ void failSkipTick(const Ped& me, double now) {
 // loading), and no longer than 10 s: some cutscenes can't be skipped.
 void sceneSkipTick(double now) {
     if (!AUDIO::_0x5729033625EDA6F2()) {  // IS_CUTSCENE_PLAYING
+        if (g_sceneAt != 0) util::log("mission: the cutscene ended %.1f s after the skip was first held", now - g_sceneAt);
         g_sceneAt = 0;
         g_sceneLeft = false;
         return;
@@ -381,6 +384,8 @@ void sceneSkipTick(double now) {
     if (g_sceneAt == 0) {
         if (black) return;
         g_sceneAt = now;
+        util::log("mission: a cutscene is playing: holding its skip");
+    }
     const double held = now - g_sceneAt;
     if (held >= 10.0) {
         if (!g_sceneLeft) util::log("mission: the cutscene didn't skip in 10 s, left alone");
@@ -394,7 +399,12 @@ void skipsOff() {
     g_failSkip = g_sceneSkip = g_failFaded = g_failSpent = g_sceneLeft = false;
     g_failAt = g_sceneAt = 0;
 }
+}  // namespace
+
+bool pedsFlee() { return g_flee; }  // Peds Flee From You
+
 void reset() {
+    skipsOff();
     unfreezeAll();
     stopRiot();
     g_freeze = g_riot = g_flee = g_keepClear = false;
@@ -470,6 +480,7 @@ int buildWorld(int timeM) {
                 "Opens the nearest bank vault door within 10 m of you, through the game's own door code: it swings "
                 "open as if unlocked. Stand by the vault door first. Game build 1.0.2.1 only.",
                 [] { vault::openNearest(); })
+        .markNew("0.15.0");
     restricted::addItems(id);
     return id;
 }
@@ -531,6 +542,10 @@ int buildMission() {
     ui::get(id)
         .toggle("Auto-Skip When You Fail", &g_failSkip, "When you're wasted or busted on a mission, presses the fail "
                 "screen's skip option for you.", [] { g_failAt = 0; g_failFaded = g_failSpent = false; })
+        .markNew("0.15.0")
+        .toggle("Skip Cutscenes", &g_sceneSkip, "Holds the skip for you in the game's own cutscenes. People talking "
+                "during a mission aren't one. A cutscene that hasn't skipped after 10 s is left alone.", [] { g_sceneAt = 0; g_sceneLeft = false; })
+        .markNew("0.15.0")
         .action("Force Mission Fail (Wasted)",
                 "Fails the active mission the game's way: you get wasted (God Mode turns off first) and get the "
                 "retry / skip screen. Press twice.",
