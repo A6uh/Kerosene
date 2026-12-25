@@ -29,7 +29,8 @@ void notify(const char* f, ...) { va_list ap; va_start(ap, f); printf("  notify:
 namespace i18n { std::string tr(std::string_view s) { return std::string(s); } }
 // wine.cpp (0.12.1): on Windows, the text as it is (under Wine it names update.sh and install.sh).
 namespace wine { std::string scripts(std::string s) { return s; } }
-extern "C" void* getGameBase() { return GetModuleHandleW(nullptr); }
+static void* g_gameBase = nullptr;  // null: this program
+extern "C" void* getGameBase() { return g_gameBase ? g_gameBase : GetModuleHandleW(nullptr); }
 static uint32_t g_vhBlock = 0;  // what was asked of ViceHook
 extern "C" void blockGameInput(uint32_t what) { g_vhBlock |= what; }
 static bool g_darner = false;  // the test runs "under darner"
@@ -44,6 +45,31 @@ namespace util {
 std::string toUtf8(const std::wstring& w) { std::string s; for (wchar_t c : w) s += char(c); return s; }
 }
 namespace instance { bool otherCopyOwns() { return false; } }
+namespace util { bool onPluginUnload(void (*)()) { return false; } }
+#ifndef PADS_REAL_HOOKS
+// A stand-in for hooks/inline_hook.cpp: five bytes moved to a page of the made-up image, a jump there and back.
+namespace inlinehook {
+static struct { BYTE* at; BYTE was[5]; } g_put[8];
+static int g_puts = 0;
+const char* add(void* target, void* detour, void** original) {
+    BYTE* at = (BYTE*)target;
+    BYTE* page = (BYTE*)VirtualAlloc((BYTE*)getGameBase() + 0x10000, 0x1000, MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+    if (!page || g_puts == 8) return "no room";
+    BYTE* s = page + 64 * g_puts;
+    const BYTE jmp[6] = {0xFF, 0x25, 0, 0, 0, 0};
+    BYTE* back = at + 5;
+    memcpy(s, jmp, 6), memcpy(s + 6, &detour, 8);
+    memcpy(s + 16, at, 5), memcpy(s + 21, jmp, 6), memcpy(s + 27, &back, 8);
+    *original = s + 16;
+    g_put[g_puts].at = at, memcpy(g_put[g_puts++].was, at, 5);
+    const int rel = int(s - back);
+    at[0] = 0xE9, memcpy(at + 1, &rel, 4);
+    return nullptr;
+}
+bool disableAll() { for (int i = 0; i < g_puts; ++i) memcpy(g_put[i].at, g_put[i].was, 5); return true; }
+void passThrough() {}
+}
+#endif
 static bool g_inDriverSeat = false;
 namespace game { bool driverSeat() { return g_inDriverSeat; } }
 
@@ -91,6 +117,124 @@ typedef bool(WINAPI* PadFn)(void*, uint32_t*);
 static uint32_t g_padOut[7];  // GameInputGamepadState as the game last got it
 static uint32_t padNow() { memset(g_padOut, 0, sizeof g_padOut); reinterpret_cast<PadFn>(g_readingVtbl[22])(g_reading, g_padOut); return g_padOut[0]; }
 static float padFloat(int i) { float f; memcpy(&f, &g_padOut[i], 4); return f; }
+
+// ---- a layer without GameInput (darner's native mode): the game's own pad functions -----------------------------
+// In a made-up game image. The button's starts with the game's own bytes (mov eax,1 / shlx eax,eax,edx) and, as the
+// game's, sets or clears that bit in the pad object; the others are a call to the functions below. The first
+// instructions of each are 5 bytes, what the stand-in for hooks/inline_hook.cpp moves. PADS_REAL_HOOKS: with the real one.
+static BYTE g_natPad[0x500];
+static float g_natTrig[2], g_natStick[4];
+static void WINAPI gameTrigger(void*, uint32_t which, float pull, float, float) { g_natTrig[which & 1] = pull; }
+static void WINAPI gameLeft(void*, float x, float y) { g_natStick[0] = x, g_natStick[1] = y; }
+static void WINAPI gameRight(void*, float x, float y) { g_natStick[2] = x, g_natStick[3] = y; }
+static BYTE* natImage() {
+    const size_t size = 0x0B06D000;
+    BYTE* b = (BYTE*)VirtualAlloc(nullptr, size, MEM_RESERVE, PAGE_NOACCESS);
+    if (!b) return nullptr;
+    VirtualAlloc(b, 0x1000, MEM_COMMIT, PAGE_READWRITE);
+    auto* dos = (IMAGE_DOS_HEADER*)b;
+    dos->e_magic = IMAGE_DOS_SIGNATURE, dos->e_lfanew = 0x100;
+    auto* nt = (IMAGE_NT_HEADERS64*)(b + 0x100);
+    nt->Signature = IMAGE_NT_SIGNATURE, nt->FileHeader.TimeDateStamp = KEROSENE_GAME_BUILD;
+    const struct { uint32_t rva; void* fn; } f[] = {{0x439EEF0, (void*)&gameTrigger}, {0x1FEC90, (void*)&gameLeft}, {0x20CD2B0, (void*)&gameRight}};
+    const BYTE button[] = {0xB8, 1, 0, 0, 0, 0xC4, 0xE2, 0x69, 0xF7, 0xC0, 0x45, 0x85, 0xC0, 0x74, 0x07,  // eax = 1 << number; pressed?
+                           0x09, 0x81, 0xA8, 0x04, 0, 0, 0xC3,                                            // or [pad+4A8h],eax
+                           0xF7, 0xD0, 0x21, 0x81, 0xA8, 0x04, 0, 0, 0xC3};                               // and [pad+4A8h],~eax
+    VirtualAlloc(b + 0x439EEB0, 128, MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+    memcpy(b + 0x439EEB0, button, sizeof button);
+    for (const auto& x : f) {
+        VirtualAlloc(b + x.rva, 64, MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+        const BYTE head[] = {0xC5, 0xF8, 0x28, 0xC0, 0x90, 0x48, 0x83, 0xEC, 0x38, 0x48, 0xB8};  // vmovaps, nop, sub rsp, mov rax
+        const BYTE tail[] = {0xF3, 0x0F, 0x10, 0x44, 0x24, 0x60, 0xF3, 0x0F, 0x11, 0x44, 0x24, 0x20,  // the fifth argument on
+                             0xFF, 0xD0, 0x48, 0x83, 0xC4, 0x38, 0xC3};
+        memcpy(b + x.rva, head, sizeof head), memcpy(b + x.rva + 11, &x.fn, 8), memcpy(b + x.rva + 19, tail, sizeof tail);
+    }
+    VirtualAlloc(b + 0x7A4150, 64, MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+    memset(b + 0x7A4150, 0x41, 64);  // the game's own pad update, so far
+    return b;
+}
+// One frame of the layer: `held` is a mask of the game's button numbers.
+static void natFrame(BYTE* b, uint32_t held) {
+    for (uint32_t n = 2; n < 16; ++n) ((pads::NatButtonFn)(b + 0x439EEB0))(g_natPad, n, (held >> n) & 1);
+    for (uint32_t n = 0; n < 2; ++n) ((pads::NatTriggerFn)(b + 0x439EEF0))(nullptr, n, 0.75f, 0.1f, 1.0f);
+    ((pads::NatStickFn)(b + 0x1FEC90))(nullptr, 0.5f, -0.5f);
+    ((pads::NatStickFn)(b + 0x20CD2B0))(nullptr, 0.25f, -0.25f);
+}
+static uint32_t natGot() { uint32_t m; memcpy(&m, g_natPad + 0x4A8, 4); return m; }
+
+static int nativePads() {
+    printf("-- a layer without GameInput: the game's own pad functions\n");
+    enum : uint32_t { LB = 1u << 2, RB = 1u << 3, Y = 1u << 4, B = 1u << 5, A = 1u << 6, X = 1u << 7, Up = 1u << 12, Right = 1u << 13,
+                      Down = 1u << 14, Left = 1u << 15, All = 0xFFFC };
+    BYTE* b = natImage();
+    if (!b) { printf("FAIL no room for the made-up image\n"); return 1; }
+    CHECK(!pads::nativeLayer(b), "the game's own pad update in place: not such a layer, nothing hooked");
+    b[0x7A4150] = 0xE9;
+    CHECK(!pads::nativeLayer(b), "a jump alone (some mod's hook) isn't one either");
+    memset(b + 0x7A4155, 0xCC, 14);
+    CHECK(pads::nativeLayer(b), "the pad update replaced: the layer reads the pads itself");
+    ((IMAGE_NT_HEADERS64*)(b + 0x100))->FileHeader.TimeDateStamp ^= 1;
+    CHECK(!pads::nativeLayer(b), "another build of the game: left alone");
+    ((IMAGE_NT_HEADERS64*)(b + 0x100))->FileHeader.TimeDateStamp ^= 1;
+    g_gameBase = b;
+    g_darner = true;
+    BYTE was[16];
+    memcpy(was, b + 0x439EEB0, 16);
+    natFrame(b, X | Up);
+    CHECK(natGot() == (X | Up), "the made-up button function sets the pad's bits, as the game's does");
+    pads::padSeen();
+    pads::tick();
+    CHECK(pads::g_native && pads::g_giUnreachable && g_creates == 0 && pads::g_stubs.size() == 1,
+          "the button function hooked, whatever its first instructions are; GameInput isn't asked for");
+    CHECK(!pads::g_hid && pads::g_hidTries == 0, "darner's own reader is left alone: the game's functions cover it");
+    natFrame(b, All);
+    CHECK(natGot() == All, "menu closed: the game gets every button");
+    CHECK(g_natTrig[0] == 0.75f && g_natTrig[1] == 0.75f && g_natStick[0] == 0.5f && g_natStick[3] == -0.25f, "and the triggers and sticks");
+    pads::keepFromGame();
+    natFrame(b, All);
+    CHECK(natGot() == (All & ~(Up | Down | Left | Right | A | B)), "menu open: d-pad, A and B kept from the game, the rest not");
+    CHECK(g_natTrig[1] == 0.75f && g_natStick[0] == 0.5f, "menu open: triggers and sticks stay the game's");
+    uint32_t got = 0;
+    CHECK(pads::layerButtons(&got) && got == 0xF3FF, "the layer's own buttons are still known, before the filter");
+    Sleep(450);
+    natFrame(b, All);
+    CHECK(natGot() == All, "0.4 s after the last frame: every button again");
+    // R1 + Triangle as a pad combo (XInput: RB 0x200, Y 0x8000)
+    CHECK(pads::guardPad(0x8200, 0, 0), "a combo's buttons can be guarded");
+    natFrame(b, RB | Y | X | LB);
+    CHECK(natGot() == (X | LB), "RB + Y held: the game gets neither, and still gets the others");
+    pads::guardPad(0x8200, 0x8000, 150);
+    natFrame(b, Y);
+    CHECK(natGot() == Y, "Y on its own, once it turns out not to be the combo: handed on");
+    pads::guardPad(0x8200, 0x8000, 150);
+    natFrame(b, 0);
+    CHECK(natGot() == Y, "a short tap of Y is handed on after it was let go");
+    pads::guardPad(0x8200, 0, 0);
+    Sleep(300);
+    natFrame(b, RB | Y);
+    CHECK(natGot() == (RB | Y), "Kerosene's frames stopped (the pause menu): the guard lets go by itself");
+    pads::guardPad(0, 0, 0);
+    natFrame(b, RB | Y);
+    CHECK(natGot() == (RB | Y), "no combos: every button straight through");
+    pads::keepCameraPad(false);
+    natFrame(b, All);
+    CHECK(natGot() == 0 && g_natTrig[0] == 0 && g_natStick[0] == 0 && g_natStick[2] == 0.25f, "a camera mode: buttons, triggers and left stick rest, the right stick doesn't");
+    pads::keepCameraPad(true);
+    natFrame(b, All);
+    CHECK(g_natStick[2] == 0, "and the right stick when it's asked for");
+    pads::shutdown();
+    natFrame(b, All);
+    CHECK(natGot() == All && g_natStick[2] == 0.25f, "Kerosene goes away: all of it is the game's at once");
+    CHECK(!memcmp(was, b + 0x439EEB0, 16) && !pads::g_native, "and the game's own bytes are back");
+    b[0x439EEB0 + 7] ^= 1;
+    pads::g_stubs.clear();
+    pads::g_giUnreachable = false, pads::g_giNext = 0;
+    pads::tick();
+    CHECK(!pads::g_native && pads::g_stubs.empty() && pads::g_giUnreachable, "another start than the game's (some mod's hook): left alone");
+    CHECK(pads::g_hidTries == 1 || pads::g_hid, "and darner's own reader is looked for instead");
+    printf(fails ? "%d failed\n" : "all passed\n", fails);
+    return fails;
+}
 
 static int live() {
     printf("Reading your controllers for 20 s: press buttons, move the sticks. Ctrl+C stops.\n");
@@ -312,6 +456,7 @@ static int importsOf(int n, char** files) {
 int main(int argc, char** argv) {
     if (argc > 2 && std::strcmp(argv[1], "imports") == 0) return importsOf(argc - 2, argv + 2);
     if (argc > 1 && std::strcmp(argv[1], "live") == 0) return live();
+    if (argc > 1 && std::strcmp(argv[1], "native") == 0) return nativePads();  // a run of its own: the layer is found once
     for (auto& v : g_readingVtbl) v = (void*)&fRelease;
     g_readingVtbl[22] = (void*)&fGamepadState;
     for (auto& v : g_inputVtbl) v = (void*)&fRelease;
