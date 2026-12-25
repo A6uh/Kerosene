@@ -1157,7 +1157,9 @@ int buildOptions() {
             Vehicle v = needVehicle();
             if (v.valid()) siren::add(v);
         })
-        .markNew("0.11.0");  // works in game (2026-12-11): no EXP
+        .markNew("0.11.0")  // works in game (2026-12-11): no EXP
+            if (v.valid()) siren::remove(v);
+        })
     });
     std::vector<std::string> powers(std::begin(kPowerNames), std::end(kPowerNames));
     ui::get(id)

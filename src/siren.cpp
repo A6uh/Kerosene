@@ -22,6 +22,7 @@
 #include <cstring>
 
 namespace siren {
+constexpr uint64_t kRemovePart = 0xBAF45734DD937C4Eull;  // (vehicle, item)
 
 #if defined(_WIN32) && defined(_MSC_VER)
 namespace {
@@ -202,7 +203,8 @@ void add(const Vehicle& v) {
     if (!supported()) return util::notify("Police Siren: needs game build 1.0.2.1");
     if (g_busy) return util::notify("Police Siren: a moment, still adding");
     g_busy = true;
-    if (!jobs::post("police siren", [v] { addTo(v); g_busy = false; })) g_busy = false;
+void remove(const Vehicle& v) {
+    if (!game::nativeOk(kRemovePart)) return util::notify("This game build doesn't have the mod item natives");
 }
 
 #else  // the simulator, and builds that aren't MSVC: no game memory to read
