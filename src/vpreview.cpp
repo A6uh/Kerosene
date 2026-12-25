@@ -59,6 +59,8 @@ bool g_started = false;
 constexpr double kIdle = 20.0;  // the thread ends after this long with nothing asked (as pads.cpp's reader does)
 std::string g_storeWhy;  // why there are no pictures at all ("" while it works)
 bool g_storeOpen = false;
+std::wstring g_gameDir;  // cached game root folder (with closing backslash), from findStore()
+double g_gameDirChecked = -1e9;
 std::deque<std::string> g_queue;  // models to decode, newest first
 std::map<std::string, Entry> g_entries;
 Slot g_slots[kSlots];
@@ -274,6 +276,10 @@ void openStoreIfDue() {
         const bool ok = !path.empty() && ttpf::open(path, &why);
         std::lock_guard<std::mutex> lk(g_lock);
         g_storeOpen = ok;
+        if (!path.empty()) {
+            const std::wstring root = gameDirFromStore(path);
+            if (!root.empty()) g_gameDir = root;
+        }
         g_storeWhy = path.empty() ? "The game's picture file wasn't found (ViceHook.log says where Kerosene looked)" : ok ? "" : why;
         if (!ok)  // asked again on the next pictures wanted after kLookAgain (the game may not have its files open yet)
             for (auto& [model, e] : g_entries)
@@ -594,5 +600,8 @@ void shutdown() {
         g_stop = true;
     }
     g_cv.notify_all();
+}
+std::wstring gameFolder() {
+    g_gameDirChecked = util::now();
 }
 }  // namespace vpreview

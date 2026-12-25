@@ -87,7 +87,7 @@ once it's ready. There is nothing to upload twice and no separate format.
 What a release may install, so every player's copy accepts it:
 
 - **Kinds of file**: an addon `.asi`, `.dll`, `.ini`, `.txt`, `.json`, `.png`, `.bin`, `.cfg`, `.toml`, `.lua`, `.dat`,
-  `.xml`, `.csv`; a theme `.ini` (64 KB), `.png`, `.jpg`, `.gif` (4096 x 4096, a GIF at most 120 frames), `.ttf`, `.otf`
+  `.xml`, `.csv`, `.lsix`, `.bc1`; a theme `.ini` (64 KB), `.png`, `.jpg`, `.gif` (4096 x 4096, a GIF at most 120 frames), `.ttf`, `.otf`
   (4 MB) and `.wav`, `.mp3` (1 MB, 5 seconds). Each of a theme's files is read through before it's listed (a PNG's
   chunks and image data, a JPEG's segments, a GIF's frames, a font's tables, a WAV's format and an MP3's frames), the
   same checks in `kws` (`tools/workshop/themefiles.mjs`), the website (`theme-files.ts`) and the game's limits. A release that would install a program or script (`.exe`, `.bat`, `.cmd`, `.ps1`, `.vbs`, `.js`, `.msi`...)
@@ -102,7 +102,11 @@ What a release may install, so every player's copy accepts it:
   a warning on its page; nothing is hidden.
 
 Put `KEROSENE_ADDON_MANIFEST` in your addon (addon API 1.3, [ADDONS.md](ADDONS.md#the-workshop-api-13)) so Kerosene can
-tell players which version they run. A public repository earns the listing the *Open source* badge and makes the
+tell players which version they run. An addon that needs game-file patches (such as a `ttdb_ui.ttpf` texture slot or a
+loose game-file override), optional shared external tools (`ffmpeg`, `yt-dlp`), or pre-launch configure prompts may also
+include a declarative `Kerosene/addons/<folder>/addon.json` (`"schema": 1`, with `game_patches`, `external_tools`, and
+`setup_prompts`), one per addon. Kerosene never modifies game files or runs installers in-game: it validates the paths, flags target
+conflicts, and stages the intent in `Kerosene\workshop\pending-actions.json` (and switches `game_patches` to `"restore"`
 team's check quick.
 
 ## Running the Workshop

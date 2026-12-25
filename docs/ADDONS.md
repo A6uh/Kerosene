@@ -1479,7 +1479,7 @@ that isn't installed now stay, for when it's back.
 
 ### API versions
 
-The current addon API is **1.3** (`KEROSENE_ADDON_ABI_MAJOR` 1, `KEROSENE_ADDON_ABI_MINOR` 3 in `kerosene_addon.h`).
+The current addon API is **1.4** (`KEROSENE_ADDON_ABI_MAJOR` 1, `KEROSENE_ADDON_ABI_MINOR` 4 in `kerosene_addon.h`).
 An addon built for an older API works on every newer Kerosene. Set `abi_minor` to the oldest version you need, and put
 anything newer behind `KEROSENE_API_HAS(api, field)`; Kerosene refuses an addon that needs a newer API than it has.
 

@@ -1072,6 +1072,7 @@ void switchOff(const std::string& id, const std::string& why);  // a version tak
 void forgetSwitch(const std::string& id);                       // a fresh Workshop install starts switched on
 void stopForRemoval(const std::string& id);                     // its shutdown runs and it stops (not saved as off)
 void updateReady(const std::string& id, const std::string& version);  // KEROSENE_EVENT_ADDON_UPDATE_READY
+std::string diagnosticSummary();                                      // plain-text addon list for diagnostic log export
 }  // namespace addons
 namespace instance {
 bool waitForTurn();          // UI fiber, before anything else: returns once this copy runs the game (WAITs meanwhile)
