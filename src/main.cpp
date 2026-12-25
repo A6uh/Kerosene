@@ -355,7 +355,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
         break;
     case DLL_PROCESS_DETACH:
         if (!reserved) drive::detach();  // #211: the gearbox back to its own values, the exhaust hooks off (no natives)
-        pads::shutdown(reserved != nullptr);         // the game gets every pad button back; the HID reader ends (no natives)
+        pads::shutdown();         // the game gets every pad button back; the HID reader ends (no natives)
         bodyshape::shutdown(reserved != nullptr);  // our pose callbacks off, once no game thread is inside them (no natives)
         restricted::shutdown(reserved != nullptr);  // No Restricted Areas: its stubs straight through, the game's bytes back (no natives)
         spooner::shutdown();      // the game window's messages stop coming to this DLL (no natives)

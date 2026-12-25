@@ -45,13 +45,13 @@ namespace util {
 std::string toUtf8(const std::wstring& w) { std::string s; for (wchar_t c : w) s += char(c); return s; }
 }
 namespace instance { bool otherCopyOwns() { return false; } }
-namespace util { bool onPluginUnload(void (*)()) { return false; } }
 #ifndef PADS_REAL_HOOKS
 // A stand-in for hooks/inline_hook.cpp: five bytes moved to a page of the made-up image, a jump there and back.
 namespace inlinehook {
 static struct { BYTE* at; BYTE was[5]; } g_put[8];
 static int g_puts = 0;
-const char* add(void* target, void* detour, void** original) {
+const char* add(void* target, void* detour, void** original, const void* expected, size_t size) {
+    if (memcmp(target, expected, size)) return "another mod has changed it";
     BYTE* at = (BYTE*)target;
     BYTE* page = (BYTE*)VirtualAlloc((BYTE*)getGameBase() + 0x10000, 0x1000, MEM_COMMIT, PAGE_EXECUTE_READWRITE);
     if (!page || g_puts == 8 || at[0] == 0xC3) return "no room";  // (a ret can't be moved: the real one refuses it too)
@@ -66,8 +66,12 @@ const char* add(void* target, void* detour, void** original) {
     at[0] = 0xE9, memcpy(at + 1, &rel, 4);
     return nullptr;
 }
-bool disableAll() { for (int i = 0; i < g_puts; ++i) memcpy(g_put[i].at, g_put[i].was, 5); return true; }
-void passThrough() {}
+void* detourAt(const void* target) {
+    const BYTE* at = (const BYTE*)target;
+    if (at[0] != 0xE9) return nullptr;
+    const BYTE* s = at + 5 + *(const int*)(at + 1);
+    return s[0] == 0xFF && s[1] == 0x25 ? *(void* const*)(s + 6) : nullptr;
+}
 }
 #endif
 static bool g_inDriverSeat = false;
@@ -122,6 +126,9 @@ static float padFloat(int i) { float f; memcpy(&f, &g_padOut[i], 4); return f; }
 // In a made-up game image. The button's starts with the game's own bytes (mov eax,1 / shlx eax,eax,edx) and, as the
 // game's, sets or clears that bit in the pad object; the others are a call to the functions below. The first
 // instructions of each are 5 bytes, what the stand-in for hooks/inline_hook.cpp moves. PADS_REAL_HOOKS: with the real one.
+typedef void(WINAPI* NatButtonFn)(void* pad, uint32_t number, uint32_t pressed);
+typedef void(WINAPI* NatTriggerFn)(void* pad, uint32_t which, float pull, float rest, float end);
+typedef void(WINAPI* NatStickFn)(void* pad, float x, float y);
 static BYTE g_natPad[0x500];
 static float g_natTrig[2], g_natStick[4];
 static void WINAPI gameTrigger(void*, uint32_t which, float pull, float, float) { g_natTrig[which & 1] = pull; }
@@ -155,10 +162,10 @@ static BYTE* natImage() {
 }
 // One frame of the layer: `held` is a mask of the game's button numbers.
 static void natFrame(BYTE* b, uint32_t held) {
-    for (uint32_t n = 2; n < 16; ++n) ((pads::NatButtonFn)(b + 0x439EEB0))(g_natPad, n, (held >> n) & 1);
-    for (uint32_t n = 0; n < 2; ++n) ((pads::NatTriggerFn)(b + 0x439EEF0))(nullptr, n, 0.75f, 0.1f, 1.0f);
-    ((pads::NatStickFn)(b + 0x1FEC90))(nullptr, 0.5f, -0.5f);
-    ((pads::NatStickFn)(b + 0x20CD2B0))(nullptr, 0.25f, -0.25f);
+    for (uint32_t n = 2; n < 16; ++n) ((NatButtonFn)(b + 0x439EEB0))(g_natPad, n, (held >> n) & 1);
+    for (uint32_t n = 0; n < 2; ++n) ((NatTriggerFn)(b + 0x439EEF0))(nullptr, n, 0.75f, 0.1f, 1.0f);
+    ((NatStickFn)(b + 0x1FEC90))(nullptr, 0.5f, -0.5f);
+    ((NatStickFn)(b + 0x20CD2B0))(nullptr, 0.25f, -0.25f);
 }
 static uint32_t natGot() { uint32_t m; memcpy(&m, g_natPad + 0x4A8, 4); return m; }
 
@@ -186,6 +193,12 @@ static int nativePads() {
     pads::tick();
     CHECK(pads::g_native && pads::g_giUnreachable && g_creates == 0 && pads::g_stubs.size() == 1,
           "the button function hooked, whatever its first instructions are; GameInput isn't asked for");
+    BYTE* slot = b + 0x439EEB0 + 5 + *(int*)(b + 0x439EEB1);  // jmp [rip]: the detour's address
+    const int32_t skip = *(int32_t*)(slot + 2);
+    BYTE* detour = *(BYTE**)(slot + 6 + skip);
+    MEMORY_BASIC_INFORMATION mi{};
+    VirtualQuery(detour, &mi, sizeof mi);
+    CHECK(slot[0] == 0xFF && slot[1] == 0x25 && mi.Type == MEM_PRIVATE && mi.Protect == PAGE_EXECUTE_READ, "the detour is in memory of its own, not in Kerosene's file");
     CHECK(pads::cameraPadKept(), "all four in: a camera mode or an addon can have the whole pad");
     CHECK(!pads::g_hid && pads::g_hidTries == 0, "darner's own reader is left alone: the game's functions cover it");
     natFrame(b, All);
@@ -217,6 +230,14 @@ static int nativePads() {
     pads::guardPad(0, 0, 0);
     natFrame(b, RB | Y);
     CHECK(natGot() == (RB | Y), "no combos: every button straight through");
+    pads::guardPad(0x8200, 0x8000, 150);  // Y is being handed on when a camera mode or an addon takes the pad
+    pads::keepCameraPad(false);
+    natFrame(b, 0);
+    CHECK(natGot() == 0, "the whole pad taken: a button the guard was handing on stops");
+    pads::guardPad(0x8200, 0x8000, 150);
+    natFrame(b, Y);
+    CHECK(natGot() == 0, "and none is handed on while it's taken");
+    pads::guardPad(0, 0, 0);
     pads::keepCameraPad(false);
     natFrame(b, All);
     CHECK(natGot() == 0 && g_natTrig[0] == 0 && g_natStick[0] == 0 && g_natStick[2] == 0.25f, "a camera mode: buttons, triggers and left stick rest, the right stick doesn't");
@@ -226,11 +247,30 @@ static int nativePads() {
     pads::shutdown();
     natFrame(b, All);
     CHECK(natGot() == All && g_natStick[2] == 0.25f, "Kerosene goes away: all of it is the game's at once");
-    CHECK(!memcmp(was, b + 0x439EEB0, 16) && !pads::g_native, "and the game's own bytes are back");
+    // The next copy: after a hot reload, or taking over from one whose frames stopped and that is still loaded.
+    const auto another = [] {
+        pads::g_native = pads::g_nativeWhole = pads::g_giUnreachable = false;
+        pads::g_natData = nullptr, pads::g_giNext = 0, pads::g_camKeepAt = 0;
+        pads::g_stubs.clear();
+    };
+    pads::NatData* const data = pads::g_natData;
+    memcpy(was, b + 0x439EEB0, 16);
+    another();
+    pads::tick();
+    CHECK(pads::g_native && pads::cameraPadKept() && pads::g_natData == data && !memcmp(was, b + 0x439EEB0, 16),
+          "the next copy carries on the filter that is there: no second one in front of it");
+    pads::keepFromGame();
+    natFrame(b, All);
+    CHECK(natGot() == (All & ~(Up | Down | Left | Right | A | B)), "and the menu's buttons are kept from the game through it");
+    pads::shutdown();
+    natFrame(b, All);
+    CHECK(natGot() == All, "and let go again");
+    another();
+    b = natImage();  // a fresh game
+    if (!b) { printf("FAIL no room for another made-up image\n"); return 1; }
+    b[0x7A4150] = 0xE9, memset(b + 0x7A4155, 0xCC, 14);
+    g_gameBase = b;
     b[0x439EEF0] = 0xC3;  // the trigger function can't be hooked
-    Sleep(80);            // the camera mode above is over
-    pads::g_stubs.clear();
-    pads::g_giUnreachable = false, pads::g_giNext = 0;
     pads::tick();
     CHECK(pads::g_native && !pads::cameraPadKept(), "a trigger not hooked: the whole pad isn't said to be kept");
     pads::keepFromGame();
@@ -240,10 +280,8 @@ static int nativePads() {
     natFrame(b, All);
     CHECK(natGot() == 0 && g_natStick[0] == 0 && g_natStick[2] == 0.25f, "a camera mode: the right stick stays the game's, as cameraPadKept says");
     pads::shutdown();
-    b[0x439EEF0] = 0xC5;
-    b[0x439EEB0 + 7] ^= 1;
-    pads::g_stubs.clear();
-    pads::g_giUnreachable = false, pads::g_giNext = 0;
+    another();
+    b[0x439EEB0] = 0xC3;
     pads::tick();
     CHECK(!pads::g_native && pads::g_stubs.empty() && pads::g_giUnreachable, "another start than the game's (some mod's hook): left alone");
     CHECK(pads::g_hidTries == 1 || pads::g_hid, "and darner's own reader is looked for instead");
@@ -551,6 +589,9 @@ int main(int argc, char** argv) {
         CHECK(padNow() == 0xFFFF, "drivetrain lets go: every button");
         pads::keepCameraPad(false);
         CHECK(!pads::drivingMask(rb) && padNow() == 0, "a camera mode keeps the whole pad: the drivetrain keeps nothing of its own");
+        pads::guardPad(0x8200, 0x8000, 150);
+        CHECK(padNow() == 0, "and the combo guard hands no button on meanwhile");
+        pads::guardPad(0, 0, 0);
         Sleep(450);
         pads::g_camKeepAt = 0;  // as tick() does once no camera mode asks
         for (pads::StubData* d : pads::g_stubs) d->keep = ~pads::kGiNav;

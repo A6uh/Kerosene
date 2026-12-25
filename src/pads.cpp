@@ -61,11 +61,11 @@ extern "C" {
 #include <vector>
 
 // hooks/inline_hook.cpp. add: DETOUR in front of the function at TARGET, *ORIGINAL calls it as it was; null, or why not.
-// passThrough: the hooks lead straight to the game's code. disableAll: the game's own bytes back.
+// EXPECTED: SIZE bytes it has to begin with.
+// The detour must stay in memory for good: so does the hook. detourAt: the detour of a hook like that there, or null.
 namespace inlinehook {
-const char* add(void* target, void* detour, void** original);
-bool disableAll();
-void passThrough();
+const char* add(void* target, void* detour, void** original, const void* expected, size_t size);
+void* detourAt(const void* target);
 }  // namespace inlinehook
 
 namespace pads {
@@ -1146,7 +1146,9 @@ void readSettings() {
 //   +0x1FEC90   left stick  (pad object, x, y)       +0x20CD2B0  right stick
 // The detours read a StubData like the GameInput stub's, so everything that keeps the pad from the game (the open menu,
 // the combo guard, the camera modes, the drivetrain) works the same, and lapses the same when Kerosene's frames stop.
-// Game's input thread; the hooks come out before Kerosene.asi is unloaded (nativeUnhook).
+// Like the other stubs: memory of their own, never freed, no pointer into Kerosene.asi, so a game thread still in one (its
+// input thread) is safe while Kerosene is unloaded. They stay in front of the game's functions, passing through, and the
+// next copy of Kerosene (a hot reload, or one that takes over) carries them on. Source: tests\pads\native_stub.c.
 constexpr uint32_t kNatPadUpdate = 0x7A4150, kNatButton = 0x439EEB0, kNatTrigger = 0x439EEF0, kNatLeft = 0x1FEC90,
                    kNatRight = 0x20CD2B0;
 constexpr size_t kNatPatched = 19;           // the bytes of the pad update the layer's jump and its int3s take
@@ -1154,60 +1156,53 @@ constexpr ULONGLONG kNatStaleMs = 500;       // no button written for this long:
 // The game's button numbers as GameInput's bits: LB, RB, Y, B, A, X, View, LS, RS, Menu, then the d-pad's up, right,
 // down, left. 0: not a button Kerosene knows, never kept.
 constexpr uint32_t kNatBits[16] = {0, 0, 0x400, 0x800, 0x20, 0x8, 0x4, 0x10, 0x2, 0x1000, 0x2000, 0x1, 0x40, 0x200, 0x80, 0x100};
-typedef void(WINAPI* NatButtonFn)(void* pad, uint32_t number, uint32_t pressed);
-typedef void(WINAPI* NatTriggerFn)(void* pad, uint32_t which, float pull, float rest, float end);
-typedef void(WINAPI* NatStickFn)(void* pad, float x, float y);
-NatButtonFn g_natButton = nullptr;           // the game's own functions (the hooks' trampolines)
-NatTriggerFn g_natTrigger = nullptr;
-NatStickFn g_natLeft = nullptr, g_natRight = nullptr;
-StubData* g_natData = nullptr;               // set before the hooks go in, never freed
-std::atomic<uint32_t> g_natSeen{0};          // the buttons the layer handed over, before the filter (GameInput's bits)
-std::atomic<ULONGLONG> g_natSeenAt{0};
+const unsigned char kNatButtonCode[] = {
+    0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x44, 0x89, 0xC6, 0x89, 0xD7, 0x48, 0x89, 0xCB, 0x48, 0xB8,
+    0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x48, 0x89, 0x44, 0x24, 0x28, 0x4C, 0x8B, 0x74, 0x24, 0x28, 0x83, 0xFA,
+    0x0F, 0x77, 0x7D, 0x89, 0xF8, 0x41, 0x8B, 0xAC, 0x86, 0x84, 0x00, 0x00, 0x00, 0x85, 0xED, 0x74, 0x6F, 0x41, 0xFF, 0x56,
+    0x10, 0x31, 0xC9, 0x85, 0xF6, 0x0F, 0x95, 0xC2, 0x74, 0x0A, 0xF0, 0x41, 0x09, 0xAE, 0x80, 0x00, 0x00, 0x00, 0xEB, 0x0E,
+    0x41, 0x89, 0xE8, 0x41, 0xF7, 0xD0, 0xF0, 0x45, 0x21, 0x86, 0x80, 0x00, 0x00, 0x00, 0x88, 0xD1, 0x49, 0x89, 0x46, 0x78,
+    0x4D, 0x8B, 0x46, 0x08, 0x89, 0xCA, 0x4C, 0x39, 0xC0, 0x73, 0x09, 0x41, 0x8B, 0x56, 0x18, 0x21, 0xEA, 0x0F, 0x45, 0xD1,
+    0x4D, 0x8B, 0x46, 0x50, 0x4C, 0x39, 0xC0, 0x73, 0x22, 0x45, 0x8B, 0x46, 0x40, 0x41, 0x21, 0xE8, 0x41, 0x0F, 0x44, 0xD0,
+    0x4D, 0x8B, 0x46, 0x48, 0x4C, 0x39, 0xC0, 0x73, 0x0E, 0x41, 0x8B, 0x46, 0x44, 0x85, 0xE8, 0xB8, 0x01, 0x00, 0x00, 0x00,
+    0x0F, 0x45, 0xD0, 0x39, 0xCA, 0x0F, 0x45, 0xF2, 0x49, 0x8B, 0x46, 0x58, 0x48, 0x89, 0xD9, 0x89, 0xFA, 0x41, 0x89, 0xF0,
+    0x48, 0x83, 0xC4, 0x30, 0x5B, 0x5D, 0x5F, 0x5E, 0x41, 0x5E, 0x48, 0xFF, 0xE0};
+const unsigned char kNatTriggerCode[] = {
+    0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x50, 0x0F, 0x29, 0x7C, 0x24, 0x40, 0x0F, 0x29, 0x74, 0x24, 0x30, 0x0F, 0x28, 0xF3,
+    0x0F, 0x28, 0xFA, 0x89, 0xD6, 0x48, 0x89, 0xCF, 0x48, 0xB8, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x48, 0x89,
+    0x44, 0x24, 0x28, 0x48, 0x8B, 0x5C, 0x24, 0x28, 0xFF, 0x53, 0x10, 0x48, 0x8B, 0x4B, 0x30, 0x0F, 0x57, 0xD2, 0x48, 0x39,
+    0xC8, 0x72, 0x03, 0x0F, 0x28, 0xD7, 0x48, 0x8B, 0x43, 0x60, 0x48, 0x89, 0xF9, 0x89, 0xF2, 0x0F, 0x28, 0xDE, 0x0F, 0x28,
+    0x74, 0x24, 0x30, 0x0F, 0x28, 0x7C, 0x24, 0x40, 0x48, 0x83, 0xC4, 0x50, 0x5B, 0x5F, 0x5E, 0x48, 0xFF, 0xE0};
+const unsigned char kNatLeftCode[] = {
+    0x56, 0x57, 0x48, 0x83, 0xEC, 0x58, 0x0F, 0x29, 0x7C, 0x24, 0x40, 0x0F, 0x29, 0x74, 0x24, 0x30, 0x0F, 0x28, 0xF2, 0x0F,
+    0x28, 0xF9, 0x48, 0x89, 0xCE, 0x48, 0xB8, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x48, 0x89, 0x44, 0x24, 0x28,
+    0x48, 0x8B, 0x7C, 0x24, 0x28, 0xFF, 0x57, 0x10, 0x48, 0x8B, 0x4F, 0x30, 0x0F, 0x57, 0xC9, 0x0F, 0x57, 0xD2, 0x48, 0x39,
+    0xC8, 0x72, 0x06, 0x0F, 0x28, 0xCF, 0x0F, 0x28, 0xD6, 0x48, 0x8B, 0x47, 0x68, 0x48, 0x89, 0xF1, 0x0F, 0x28, 0x74, 0x24,
+    0x30, 0x0F, 0x28, 0x7C, 0x24, 0x40, 0x48, 0x83, 0xC4, 0x58, 0x5F, 0x5E, 0x48, 0xFF, 0xE0};
+const unsigned char kNatRightCode[] = {
+    0x56, 0x57, 0x48, 0x83, 0xEC, 0x58, 0x0F, 0x29, 0x7C, 0x24, 0x40, 0x0F, 0x29, 0x74, 0x24, 0x30, 0x0F, 0x28, 0xF2, 0x0F,
+    0x28, 0xF9, 0x48, 0x89, 0xCE, 0x48, 0xB8, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x48, 0x89, 0x44, 0x24, 0x28,
+    0x48, 0x8B, 0x7C, 0x24, 0x28, 0xFF, 0x57, 0x10, 0x48, 0x8B, 0x4F, 0x38, 0x0F, 0x57, 0xC9, 0x0F, 0x57, 0xD2, 0x48, 0x39,
+    0xC8, 0x72, 0x06, 0x0F, 0x28, 0xCF, 0x0F, 0x28, 0xD6, 0x48, 0x8B, 0x47, 0x70, 0x48, 0x89, 0xF1, 0x0F, 0x28, 0x74, 0x24,
+    0x30, 0x0F, 0x28, 0x7C, 0x24, 0x40, 0x48, 0x83, 0xC4, 0x58, 0x5F, 0x5E, 0x48, 0xFF, 0xE0};
+const struct { const unsigned char* code; size_t size, imm; } kNatCode[4] = {  // imm: where its data block's address goes
+    {kNatButtonCode, sizeof(kNatButtonCode), 20},
+    {kNatTriggerCode, sizeof(kNatTriggerCode), 30},
+    {kNatLeftCode, sizeof(kNatLeftCode), 27},
+    {kNatRightCode, sizeof(kNatRightCode), 27}};
+struct NatData {
+    StubData d;                      // what keeps buttons, triggers and sticks from the game, as for the GameInput stub
+    void* orig[4];                   // +88  the game's own functions (the hooks' trampolines): button, trigger, sticks
+    volatile ULONGLONG seenAt;       // +120 when the layer last handed a button over
+    volatile LONG seen;              // +128 the buttons it holds, before the filter (GameInput's bits)
+    uint32_t bits[16];               // +132 kNatBits
+};
+static_assert(sizeof(StubData) == 88 && offsetof(NatData, orig) == 88 && offsetof(NatData, seenAt) == 120 &&
+                  offsetof(NatData, seen) == 128 && offsetof(NatData, bits) == 132,
+              "the stubs read these offsets");
+NatData* g_natData = nullptr;                // set before the hooks go in, never freed
 bool g_native = false;                       // the button filter is in
 bool g_nativeWhole = false;                  // ... and the triggers' and both sticks'
-std::atomic<int> g_natInside{0};             // game threads in a detour now
-struct NatInside {
-    NatInside() { g_natInside.fetch_add(1); }
-    ~NatInside() { g_natInside.fetch_sub(1); }
-};
-
-// What the game gets of a button (`bit`: GameInput's) the layer says is `down`: the GameInput stub's rules, in its order.
-bool nativeDown(const StubData& d, uint32_t bit, bool down, ULONGLONG now) {
-    if (now < d.until && !(d.keep & bit)) down = false;
-    if (now < d.gUntil) {
-        if (!(d.gkeep & bit)) down = false;
-        if (now < d.orUntil && (d.orBits & bit)) down = true;
-    }
-    return down;
-}
-void WINAPI natButton(void* pad, uint32_t number, uint32_t pressed) {
-    NatInside in;
-    const uint32_t bit = number < 16 ? kNatBits[number] : 0;
-    if (bit && g_natData) {
-        const ULONGLONG now = GetTickCount64();
-        if (pressed) g_natSeen.fetch_or(bit);
-        else g_natSeen.fetch_and(~bit);
-        g_natSeenAt.store(now);
-        const bool down = nativeDown(*g_natData, bit, pressed != 0, now);
-        if (down != (pressed != 0)) pressed = down ? 1 : 0;  // else as the layer has it, whatever number it uses
-    }
-    g_natButton(pad, number, pressed);
-}
-void WINAPI natTrigger(void* pad, uint32_t which, float pull, float rest, float end) {
-    NatInside in;
-    if (GetTickCount64() < g_natData->zeroUntil) pull = 0.0f;
-    g_natTrigger(pad, which, pull, rest, end);
-}
-void WINAPI natLeft(void* pad, float x, float y) {
-    NatInside in;
-    if (GetTickCount64() < g_natData->zeroUntil) x = y = 0.0f;
-    g_natLeft(pad, x, y);
-}
-void WINAPI natRight(void* pad, float x, float y) {
-    NatInside in;
-    if (GetTickCount64() < g_natData->zeroRUntil) x = y = 0.0f;
-    g_natRight(pad, x, y);
-}
 
 // Has the layer put its own function in the place of the game's pad update? Only then do the addresses above get hooked.
 bool nativeLayer(const BYTE* base) {
@@ -1223,13 +1218,11 @@ bool nativeLayer(const BYTE* base) {
     return true;
 }
 
-// The hooks out, and no game thread left in a detour: before Kerosene.asi goes. Once.
-void nativeUnhook() {
-    if (!g_native) return;
-    g_native = g_nativeWhole = false;
-    inlinehook::passThrough();
-    inlinehook::disableAll();
-    for (int i = 0; i < 200 && (i < 5 || g_natInside.load() != 0); ++i) Sleep(1);  // a thread just past the jump, too
+// The data of an earlier copy's stub in front of the game's function at `at`; null: none there.
+NatData* nativeStubAt(const BYTE* at, int which) {
+    void* detour = inlinehook::detourAt(at);
+    auto* n = detour ? static_cast<NatData*>(stubDataOf(detour, kNatCode[which].code, kNatCode[which].size, &kNatCode[which].imm, 1)) : nullptr;
+    return n && readable(n, sizeof(NatData)) && n->d.magic == kMagic ? n : nullptr;
 }
 
 // Script thread, once. False: not such a layer (GameInput, then).
@@ -1239,40 +1232,48 @@ bool nativeInstall() {
     // The button function's start in build 1.0.2.1: mov eax,1 / shlx eax,eax,edx. ViceHook's hookInstall can't take a
     // function that begins like that (its MinHook doesn't know the second instruction), hence Kerosene's own.
     static const BYTE kButtonStart[] = {0xB8, 0x01, 0x00, 0x00, 0x00, 0xC4, 0xE2, 0x69, 0xF7, 0xC0};
-    if (!readable(base + kNatButton, 16) || std::memcmp(base + kNatButton, kButtonStart, sizeof(kButtonStart)) != 0) {
+    NatData* const before = nativeStubAt(base + kNatButton, 0);  // an earlier copy's
+    if (before) g_natData = before;
+    if (!before && (!readable(base + kNatButton, 16) || std::memcmp(base + kNatButton, kButtonStart, sizeof(kButtonStart)) != 0)) {
         util::log("pads: this layer reads the pads itself, without GameInput, and the game's pad button function isn't what "
                   "1.0.2.1 has (another mod's hook?): pad combos reach the game too");
         return true;
     }
     if (!g_natData) {
-        auto* d = static_cast<StubData*>(VirtualAlloc(nullptr, sizeof(StubData), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-        if (!d) return true;
-        d->keep = ~kGiNav;
-        d->gkeep = ~0u;
-        d->magic = kMagic;
-        g_natData = d;
+        auto* n = static_cast<NatData*>(VirtualAlloc(nullptr, sizeof(NatData), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+        if (!n) return true;
+        n->d.now = tickCount64();
+        if (!n->d.now) return true;
+        n->d.keep = ~kGiNav;
+        n->d.gkeep = ~0u;
+        n->d.magic = kMagic;
+        std::memcpy(n->bits, kNatBits, sizeof(kNatBits));
+        g_natData = n;
     }
-    auto put = [&](uint32_t rva, void* detour, void** original) {
+    auto put = [&](uint32_t rva, int which) {
         BYTE* at = base + rva;
+        if (nativeStubAt(at, which) == g_natData) {
+            util::log("pads: native pad function +0x%X: filtered (the filter an earlier copy of Kerosene put there)", unsigned(rva));
+            return true;
+        }
         char bytes[3 * 16 + 1] = "";
-        if (!readable(at, 16)) return false;
+        if (!readable(at, 32)) return false;
         for (int i = 0; i < 16; ++i) std::snprintf(bytes + 3 * i, 4, "%02X ", at[i]);
-        const char* why = inlinehook::add(at, detour, original);
+        void* detour = makeCode(kNatCode[which].code, kNatCode[which].size, &kNatCode[which].imm, 1, g_natData);
+        const char* why = detour ? inlinehook::add(at, detour, &g_natData->orig[which], kButtonStart, which == 0 ? sizeof(kButtonStart) : 0) : "no memory";
         util::log("pads: native pad function +0x%X (%s): %s%s", unsigned(rva), bytes, why ? "not hooked: " : "filtered", why ? why : "");
         return !why;
     };
-    if (!put(kNatButton, reinterpret_cast<void*>(&natButton), reinterpret_cast<void**>(&g_natButton))) {
+    if (!put(kNatButton, 0)) {
         util::log("pads: the game's pad buttons couldn't be hooked: pad combos reach the game too");
         return true;
     }
     g_native = true;
-    static const bool s_unloadHandler = util::onPluginUnload(&nativeUnhook);  // a reload: out before the new copy looks
-    (void)s_unloadHandler;
-    const bool trigger = put(kNatTrigger, reinterpret_cast<void*>(&natTrigger), reinterpret_cast<void**>(&g_natTrigger));
-    const bool left = put(kNatLeft, reinterpret_cast<void*>(&natLeft), reinterpret_cast<void**>(&g_natLeft));
-    const bool right = put(kNatRight, reinterpret_cast<void*>(&natRight), reinterpret_cast<void**>(&g_natRight));
+    const bool trigger = put(kNatTrigger, 1);
+    const bool left = put(kNatLeft, 2);
+    const bool right = put(kNatRight, 3);
     g_nativeWhole = trigger && left && right;
-    useStub(g_natData);
+    useStub(&g_natData->d);
     util::log("pads: this layer reads the pads itself, without GameInput: the d-pad, A and B are kept from the game while the "
               "menu is open, and pad combos too, where the game takes its buttons%s",
               g_nativeWhole ? "" : " (a trigger or a stick isn't: see above)");
@@ -2604,6 +2605,7 @@ void keepCameraPad(bool rightStick) {
     g_camKeepAt = now;
     if (!g_filterEnabled) return;  // settings.ini pad_game_filter=0: the game's pad is left alone
     for (StubData* d : g_stubs) {
+        d->orUntil = 0;  // nor one the combo guard was handing on
         d->keep = 0;  // every button (the menu's own reading is Kerosene's, not the game's)
         d->until = until;
         d->zeroUntil = until;
@@ -2634,8 +2636,9 @@ uint32_t xinputBits(uint32_t gi) {
 // stop (the game's pause menu, its map and settings, a load) or Kerosene goes away; and with nothing to keep, it's off.
 bool guardPad(uint32_t hide, uint32_t pass, uint32_t passMs) {
     if (!g_padInput || !g_filterEnabled || g_stubs.empty()) return false;
-    const uint32_t keep = ~giBits(hide), bits = giBits(pass);
     const ULONGLONG now = GetTickCount64();
+    if (g_camKeepAt && now - g_camKeepAt < 100) pass = 0;  // a camera mode or an addon has the whole pad: nothing is handed on
+    const uint32_t keep = ~giBits(hide), bits = giBits(pass);
     const ULONGLONG until = pass && passMs ? now + passMs : 0;
     const ULONGLONG guardUntil = hide || pass ? now + kGuardLapseMs : 0;
     for (StubData* d : g_stubs) {
@@ -2656,8 +2659,8 @@ bool g_layerButtonsFault = false;
 bool layerButtons(uint32_t* xinput) {
     *xinput = 0;
     if (g_native) {  // the native pads: as the layer last wrote them, before the filter
-        if (!g_padInput || !g_filterEnabled || GetTickCount64() - g_natSeenAt.load() > kNatStaleMs) return false;
-        *xinput = xinputBits(g_natSeen.load());
+        if (!g_padInput || !g_filterEnabled || GetTickCount64() - g_natData->seenAt > kNatStaleMs) return false;
+        *xinput = xinputBits(uint32_t(g_natData->seen));
         return true;
     }
     if (g_layerButtonsFault || !g_padInput || !g_filterEnabled || !g_giInput || g_stubs.empty()) return false;
@@ -2737,8 +2740,7 @@ bool blockKey(int vk) {
     return true;
 }
 
-void shutdown(bool processExit) {
-    if (!processExit) nativeUnhook();  // what the unload handler didn't do (a ViceHook without them)
+void shutdown() {
     g_stop.store(true);  // the reader ends at its next wake-up (it holds its own reference to Kerosene.asi)
     for (StubData* d : g_stubs) d->until = 0, d->injUntil = 0, d->zeroUntil = 0, d->zeroRUntil = 0, d->gUntil = 0, d->gkeep = ~0u, d->orUntil = 0;  // the game's own buttons and triggers again at once; the
                                                                    // stubs stay, passing through
@@ -2783,7 +2785,7 @@ bool blockKey(int vk) {
     return true;
 }
 bool drivingMask(unsigned int) { return false; }
-void shutdown(bool) {}
+void shutdown() {}
 }  // namespace pads
 
 #endif

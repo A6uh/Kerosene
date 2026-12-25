@@ -1,7 +1,7 @@
 // Kerosene - a jump in front of a function of the game's whose first instructions ViceHook's hookInstall can't move (AVX
 // and BMI ones: its MinHook doesn't know them). They are measured with Zydis, which build.bat already has for Drivetrain &
 // Sound; only whole instructions that don't depend on where they are get moved. In a file of its own for Zydis's header
-// (build.bat). Script thread, and disableAll from DllMain too.
+// (build.bat). Script thread.
 //
 // A hook: the function's first five bytes become E9 rel32 to a slot in a page near the game, never freed (a thread may
 // still be in it when Kerosene goes):
@@ -21,11 +21,9 @@ constexpr int kMax = 8;
 constexpr size_t kSlot = 64, kJump = 5, kMostMoved = 20;
 struct Hook {
     BYTE* at;
+    const BYTE* was;  // what was there when the moved instructions were copied
     size_t moved;
-    alignas(8) BYTE was[8], want[8];
-    bool on;
 };
-Hook g_hooks[kMax];
 int g_count = 0;
 BYTE* g_page = nullptr;
 
@@ -68,7 +66,7 @@ size_t measure(const BYTE* at, const char** why) {
 bool ended(HANDLE t) { return WaitForSingleObject(t, 0) == WAIT_OBJECT_0; }
 // Writes eight bytes of code in one store while every other thread is held, and only if each is known to stand outside the
 // moved instructions. Nothing in the held part allocates or takes a lock. 1 done, 0 a thread in the way or one that
-// couldn't be looked at (nothing written), -1 can't.
+// couldn't be looked at (nothing written), -1 can't, -2 the function isn't as it was any more: some other mod's now.
 int heldWrite(const Hook& h, const BYTE* bytes) {
     static HANDLE threads[1024];
     static bool held[1024];
@@ -94,8 +92,9 @@ int heldWrite(const Hook& h, const BYTE* bytes) {
     DWORD old = 0, tmp = 0;
     if (result == 1 && !VirtualProtect(h.at, 8, PAGE_EXECUTE_READWRITE, &old)) result = -1;
     if (result == 1) {
-        LONG64 value;
+        LONG64 value, was;
         std::memcpy(&value, bytes, 8);
+        std::memcpy(&was, h.was, 8);
         for (int i = 0; i < count; ++i) held[i] = SuspendThread(threads[i]) != DWORD(-1);
         for (int i = 0; i < count && result == 1; ++i) {
             CONTEXT c;
@@ -106,7 +105,9 @@ int heldWrite(const Hook& h, const BYTE* bytes) {
                 result = 0;
             }
         }
-        if (result == 1) InterlockedExchange64(reinterpret_cast<volatile LONG64*>(h.at), value);
+        if (result == 1 && (std::memcmp(h.at, h.was, h.moved) ||
+                            InterlockedCompareExchange64(reinterpret_cast<volatile LONG64*>(h.at), value, was) != was))
+            result = -2;
         for (int i = 0; i < count; ++i)
             if (held[i]) ResumeThread(threads[i]);
         VirtualProtect(h.at, 8, old, &tmp);
@@ -115,22 +116,28 @@ int heldWrite(const Hook& h, const BYTE* bytes) {
     for (int i = 0; i < count; ++i) CloseHandle(threads[i]);
     return result;
 }
-bool write(const Hook& h, const BYTE* bytes) {
+int write(const Hook& h, const BYTE* bytes) {
     for (int tries = 0; tries < 20; ++tries) {
         const int r = heldWrite(h, bytes);
-        if (r) return r > 0;
+        if (r) return r;
         Sleep(1);
     }
-    return false;
+    return 0;
 }
 }  // namespace
 
-// The detour in front of the function at `target`; *original calls it as it was. Null, or why not.
-const char* add(void* target, void* detour, void** original) {
+// The detour in front of the function at `target`; *original calls it as it was. Null, or why not. It stays for good, so the
+// detour is never in this DLL. `expected` (`size` bytes, 0: any): what the function has to begin with.
+const char* add(void* target, void* detour, void** original, const void* expected, size_t size) {
     BYTE* at = static_cast<BYTE*>(target);
     if (g_count == kMax || (reinterpret_cast<uintptr_t>(at) & 7)) return "no room for it";
     const char* why = "its code can't be moved";
-    const size_t moved = measure(at, &why);
+    // From here on it's this copy that counts: nothing is written once the function no longer matches it.
+    BYTE was[24];
+    static_assert(sizeof(was) >= kMostMoved && sizeof(was) >= kJump - 1 + ZYDIS_MAX_INSTRUCTION_LENGTH, "measure and the move read this much");
+    std::memcpy(was, at, sizeof(was));
+    if (size > sizeof(was) || std::memcmp(was, expected, size)) return "another mod has changed it";
+    const size_t moved = measure(was, &why);
     if (!moved) return why;
     if (!g_page) g_page = pageNear(at);
     BYTE* slot = g_page ? g_page + kSlot * g_count : nullptr;
@@ -139,37 +146,38 @@ const char* add(void* target, void* detour, void** original) {
     const BYTE* rest = at + moved;
     std::memcpy(slot, toDetour, 8);
     std::memcpy(slot + 8, &detour, 8);
-    std::memcpy(slot + 16, at, moved);
+    std::memcpy(slot + 16, was, moved);
     std::memcpy(slot + 16 + moved, toRest, 6);
     std::memcpy(slot + 22 + moved, &rest, 8);
     FlushInstructionCache(GetCurrentProcess(), slot, kSlot);
-    Hook& h = g_hooks[g_count];
-    h.at = at, h.moved = moved;
-    std::memcpy(h.was, at, 8);
-    std::memcpy(h.want, h.was, 8);
+    BYTE want[8];
+    std::memcpy(want, was, 8);
     const int32_t rel = int32_t(slot - (at + kJump));
-    h.want[0] = 0xE9;
-    std::memcpy(h.want + 1, &rel, 4);
+    want[0] = 0xE9;
+    std::memcpy(want + 1, &rel, 4);
     *original = slot + 16;  // before the first call can come through
-    if (!write(h, h.want)) return "the game's code couldn't be changed";
-    h.on = true;
+    const int r = write(Hook{at, was, moved}, want);
+    if (r <= 0) return r == -2 ? "another mod has changed it" : "the game's code couldn't be changed";
     ++g_count;
     return nullptr;
 }
 
-// The game's own bytes back (where they are still this hook's: another mod may have hooked over it).
-bool disableAll() {
-    bool all = true;
-    for (int i = 0; i < g_count; ++i) {
-        Hook& h = g_hooks[i];
-        if (h.on && !std::memcmp(h.at, h.want, 8) && write(h, h.was)) h.on = false;
-        all = all && !h.on;
-    }
-    return all;
-}
-// What is left of a hook that couldn't come out goes straight on to the game's code.
-void passThrough() {
-    for (int i = 0; i < g_count; ++i)
-        InterlockedExchangePointer(reinterpret_cast<void* volatile*>(g_page + kSlot * i + 8), g_page + kSlot * i + 16);
+// The detour of a hook like these at `target` (this copy's or another's), or null.
+void* detourAt(const void* target) {
+    const auto readable = [](const BYTE* p, size_t n) {
+        MEMORY_BASIC_INFORMATION m{};
+        return VirtualQuery(p, &m, sizeof(m)) && m.State == MEM_COMMIT && !(m.Protect & (PAGE_NOACCESS | PAGE_GUARD)) &&
+               p + n <= static_cast<const BYTE*>(m.BaseAddress) + m.RegionSize;
+    };
+    const BYTE* at = static_cast<const BYTE*>(target);
+    if (!readable(at, kJump) || at[0] != 0xE9) return nullptr;
+    int32_t rel;
+    std::memcpy(&rel, at + 1, 4);
+    const BYTE* slot = at + kJump + rel;
+    static const BYTE kToDetour[8] = {0xFF, 0x25, 0x02, 0, 0, 0, 0xCC, 0xCC};
+    if (!readable(slot, 16) || std::memcmp(slot, kToDetour, 8)) return nullptr;
+    void* detour;
+    std::memcpy(&detour, slot + 8, 8);
+    return detour;
 }
 }  // namespace inlinehook

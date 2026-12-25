@@ -168,7 +168,7 @@ void block(uint32_t what);
 // is kept.
 bool blockKey(int vk);
 void tick();            // script thread, every frame: the reader's log lines, the GameInput filter
-void shutdown(bool processExit = false);        // DllMain detach
+void shutdown();        // DllMain detach
 }  // namespace pads
 
 // ============================================================================================
