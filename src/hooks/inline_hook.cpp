@@ -64,8 +64,11 @@ size_t measure(const BYTE* at, const char** why) {
     }
     return n <= kMostMoved ? n : 0;
 }
-// Writes eight bytes of code in one store while every other thread is held, and only if none stands inside the moved
-// instructions. Nothing in the held part allocates or takes a lock. 1 done, 0 a thread in the way, -1 can't.
+// Has this thread ended for certain? A wait that fails proves nothing: it may be running.
+bool ended(HANDLE t) { return WaitForSingleObject(t, 0) == WAIT_OBJECT_0; }
+// Writes eight bytes of code in one store while every other thread is held, and only if each is known to stand outside the
+// moved instructions. Nothing in the held part allocates or takes a lock. 1 done, 0 a thread in the way or one that
+// couldn't be looked at (nothing written), -1 can't.
 int heldWrite(const Hook& h, const BYTE* bytes) {
     static HANDLE threads[1024];
     static bool held[1024];
@@ -73,33 +76,43 @@ int heldWrite(const Hook& h, const BYTE* bytes) {
     const DWORD pid = GetCurrentProcessId(), me = GetCurrentThreadId();
     const HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
     if (snap == INVALID_HANDLE_VALUE) return -1;
-    DWORD old = 0, tmp = 0;
-    if (!VirtualProtect(h.at, 8, PAGE_EXECUTE_READWRITE, &old)) {
-        CloseHandle(snap);
-        return -1;
-    }
     THREADENTRY32 te{};
     te.dwSize = sizeof(te);
-    if (Thread32First(snap, &te)) do {
-        if (te.th32OwnerProcessID == pid && te.th32ThreadID != me && count < 1024)
-            if (const HANDLE t = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, te.th32ThreadID)) threads[count++] = t;
-    } while (Thread32Next(snap, &te));
+    BOOL more = Thread32First(snap, &te);
+    for (; more && result == 1; more = Thread32Next(snap, &te)) {
+        if (te.th32OwnerProcessID != pid || te.th32ThreadID == me) continue;
+        if (count == 1024) {
+            result = 0;
+        } else if (const HANDLE t = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | SYNCHRONIZE, FALSE, te.th32ThreadID)) {
+            threads[count++] = t;
+        } else if (GetLastError() != ERROR_INVALID_PARAMETER) {  // that one: no such thread any more
+            result = 0;
+        }
+    }
+    if (result == 1 && GetLastError() != ERROR_NO_MORE_FILES) result = 0;  // the list broke off
     CloseHandle(snap);
-    LONG64 value;
-    std::memcpy(&value, bytes, 8);
-    for (int i = 0; i < count; ++i) held[i] = SuspendThread(threads[i]) != DWORD(-1);
-    for (int i = 0; i < count && result == 1; ++i) {
-        CONTEXT c;
-        c.ContextFlags = CONTEXT_CONTROL;
-        if (held[i] && GetThreadContext(threads[i], &c) && c.Rip > DWORD64(h.at) && c.Rip < DWORD64(h.at) + h.moved) result = 0;
+    DWORD old = 0, tmp = 0;
+    if (result == 1 && !VirtualProtect(h.at, 8, PAGE_EXECUTE_READWRITE, &old)) result = -1;
+    if (result == 1) {
+        LONG64 value;
+        std::memcpy(&value, bytes, 8);
+        for (int i = 0; i < count; ++i) held[i] = SuspendThread(threads[i]) != DWORD(-1);
+        for (int i = 0; i < count && result == 1; ++i) {
+            CONTEXT c;
+            c.ContextFlags = CONTEXT_CONTROL;
+            if (!held[i] || !GetThreadContext(threads[i], &c)) {
+                if (!ended(threads[i])) result = 0;
+            } else if (c.Rip > DWORD64(h.at) && c.Rip < DWORD64(h.at) + h.moved) {
+                result = 0;
+            }
+        }
+        if (result == 1) InterlockedExchange64(reinterpret_cast<volatile LONG64*>(h.at), value);
+        for (int i = 0; i < count; ++i)
+            if (held[i]) ResumeThread(threads[i]);
+        VirtualProtect(h.at, 8, old, &tmp);
+        FlushInstructionCache(GetCurrentProcess(), h.at, 8);
     }
-    if (result == 1) InterlockedExchange64(reinterpret_cast<volatile LONG64*>(h.at), value);
-    for (int i = 0; i < count; ++i) {
-        if (held[i]) ResumeThread(threads[i]);
-        CloseHandle(threads[i]);
-    }
-    VirtualProtect(h.at, 8, old, &tmp);
-    FlushInstructionCache(GetCurrentProcess(), h.at, 8);
+    for (int i = 0; i < count; ++i) CloseHandle(threads[i]);
     return result;
 }
 bool write(const Hook& h, const BYTE* bytes) {

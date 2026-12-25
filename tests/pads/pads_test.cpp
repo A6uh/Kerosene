@@ -54,7 +54,7 @@ static int g_puts = 0;
 const char* add(void* target, void* detour, void** original) {
     BYTE* at = (BYTE*)target;
     BYTE* page = (BYTE*)VirtualAlloc((BYTE*)getGameBase() + 0x10000, 0x1000, MEM_COMMIT, PAGE_EXECUTE_READWRITE);
-    if (!page || g_puts == 8) return "no room";
+    if (!page || g_puts == 8 || at[0] == 0xC3) return "no room";  // (a ret can't be moved: the real one refuses it too)
     BYTE* s = page + 64 * g_puts;
     const BYTE jmp[6] = {0xFF, 0x25, 0, 0, 0, 0};
     BYTE* back = at + 5;
@@ -186,6 +186,7 @@ static int nativePads() {
     pads::tick();
     CHECK(pads::g_native && pads::g_giUnreachable && g_creates == 0 && pads::g_stubs.size() == 1,
           "the button function hooked, whatever its first instructions are; GameInput isn't asked for");
+    CHECK(pads::cameraPadKept(), "all four in: a camera mode or an addon can have the whole pad");
     CHECK(!pads::g_hid && pads::g_hidTries == 0, "darner's own reader is left alone: the game's functions cover it");
     natFrame(b, All);
     CHECK(natGot() == All, "menu closed: the game gets every button");
@@ -226,6 +227,20 @@ static int nativePads() {
     natFrame(b, All);
     CHECK(natGot() == All && g_natStick[2] == 0.25f, "Kerosene goes away: all of it is the game's at once");
     CHECK(!memcmp(was, b + 0x439EEB0, 16) && !pads::g_native, "and the game's own bytes are back");
+    b[0x439EEF0] = 0xC3;  // the trigger function can't be hooked
+    Sleep(80);            // the camera mode above is over
+    pads::g_stubs.clear();
+    pads::g_giUnreachable = false, pads::g_giNext = 0;
+    pads::tick();
+    CHECK(pads::g_native && !pads::cameraPadKept(), "a trigger not hooked: the whole pad isn't said to be kept");
+    pads::keepFromGame();
+    natFrame(b, All);
+    CHECK(natGot() == (All & ~(Up | Down | Left | Right | A | B)), "the menu's buttons are still kept from the game");
+    pads::keepCameraPad(true);
+    natFrame(b, All);
+    CHECK(natGot() == 0 && g_natStick[0] == 0 && g_natStick[2] == 0.25f, "a camera mode: the right stick stays the game's, as cameraPadKept says");
+    pads::shutdown();
+    b[0x439EEF0] = 0xC5;
     b[0x439EEB0 + 7] ^= 1;
     pads::g_stubs.clear();
     pads::g_giUnreachable = false, pads::g_giNext = 0;

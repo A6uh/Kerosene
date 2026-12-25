@@ -1164,6 +1164,7 @@ StubData* g_natData = nullptr;               // set before the hooks go in, neve
 std::atomic<uint32_t> g_natSeen{0};          // the buttons the layer handed over, before the filter (GameInput's bits)
 std::atomic<ULONGLONG> g_natSeenAt{0};
 bool g_native = false;                       // the button filter is in
+bool g_nativeWhole = false;                  // ... and the triggers' and both sticks'
 std::atomic<int> g_natInside{0};             // game threads in a detour now
 struct NatInside {
     NatInside() { g_natInside.fetch_add(1); }
@@ -1225,7 +1226,7 @@ bool nativeLayer(const BYTE* base) {
 // The hooks out, and no game thread left in a detour: before Kerosene.asi goes. Once.
 void nativeUnhook() {
     if (!g_native) return;
-    g_native = false;
+    g_native = g_nativeWhole = false;
     inlinehook::passThrough();
     inlinehook::disableAll();
     for (int i = 0; i < 200 && (i < 5 || g_natInside.load() != 0); ++i) Sleep(1);  // a thread just past the jump, too
@@ -1270,10 +1271,11 @@ bool nativeInstall() {
     const bool trigger = put(kNatTrigger, reinterpret_cast<void*>(&natTrigger), reinterpret_cast<void**>(&g_natTrigger));
     const bool left = put(kNatLeft, reinterpret_cast<void*>(&natLeft), reinterpret_cast<void**>(&g_natLeft));
     const bool right = put(kNatRight, reinterpret_cast<void*>(&natRight), reinterpret_cast<void**>(&g_natRight));
+    g_nativeWhole = trigger && left && right;
     useStub(g_natData);
     util::log("pads: this layer reads the pads itself, without GameInput: the d-pad, A and B are kept from the game while the "
               "menu is open, and pad combos too, where the game takes its buttons%s",
-              trigger && left && right ? "" : " (a trigger or a stick isn't: see above)");
+              g_nativeWhole ? "" : " (a trigger or a stick isn't: see above)");
     return true;
 }
 
@@ -2605,13 +2607,14 @@ void keepCameraPad(bool rightStick) {
         d->keep = 0;  // every button (the menu's own reading is Kerosene's, not the game's)
         d->until = until;
         d->zeroUntil = until;
-        if (rightStick) d->zeroRUntil = until;
+        if (rightStick && cameraPadKept()) d->zeroRUntil = until;  // else the game's camera still turns with it
     }
     g_camEmuRight.store(rightStick);
     g_camEmuUntil.store(until);
 }
 
-bool cameraPadKept() { return g_padInput && g_filterEnabled && !g_stubs.empty(); }
+// All of the pad: native pads with a trigger or a stick that couldn't be hooked keep only the rest.
+bool cameraPadKept() { return g_padInput && g_filterEnabled && !g_stubs.empty() && (!g_native || g_nativeWhole); }
 
 // 0.13.0, the pad combo guard (ui.cpp, every frame): XInput bits to GameInput's, and back (layerButtons).
 const struct { uint32_t x, gi; } kGiMap[] = {
