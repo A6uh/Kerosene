@@ -44,7 +44,8 @@ bool keyDown(int) { return false; }
 namespace util {
 std::string toUtf8(const std::wstring& w) { std::string s; for (wchar_t c : w) s += char(c); return s; }
 }
-namespace instance { bool otherCopyOwns() { return false; } }
+static bool g_otherOwns = false;  // another copy of Kerosene runs the game
+namespace instance { bool otherCopyOwns() { return g_otherOwns; } }
 #ifndef PADS_REAL_HOOKS
 // A stand-in for hooks/inline_hook.cpp: five bytes moved to a page of the made-up image, a jump there and back.
 namespace inlinehook {
@@ -244,12 +245,27 @@ static int nativePads() {
     pads::keepCameraPad(true);
     natFrame(b, All);
     CHECK(g_natStick[2] == 0, "and the right stick when it's asked for");
+    Sleep(150);     // a slow frame
+    pads::tick();   // before the camera mode or the addon has asked again
+    pads::guardPad(0x8200, 0x8000, 150);
+    natFrame(b, All);
+    CHECK(natGot() == 0 && g_natTrig[0] == 0 && g_natStick[2] == 0, "a slow frame between two asks: the whole pad is still kept");
+    pads::guardPad(0, 0, 0);
+    pads::keepCameraPad(true);
+    pads::tick();
+    Sleep(80);
+    pads::tick();   // a whole frame without an ask
+    natFrame(b, All);
+    CHECK(natGot() == (All & ~(Up | Down | Left | Right | A | B)) && g_natTrig[0] == 0.75f && g_natStick[0] == 0.5f && g_natStick[2] == 0.25f,
+          "nobody asks any more: buttons, triggers and sticks come back together (the menu's buttons after the 0.4 s)");
+    pads::keepCameraPad(true);
+    natFrame(b, All);
     pads::shutdown();
     natFrame(b, All);
     CHECK(natGot() == All && g_natStick[2] == 0.25f, "Kerosene goes away: all of it is the game's at once");
     // The next copy: after a hot reload, or taking over from one whose frames stopped and that is still loaded.
     const auto another = [] {
-        pads::g_native = pads::g_nativeWhole = pads::g_giUnreachable = false;
+        pads::g_native = pads::g_nativeWhole = pads::g_nativeLooked = pads::g_giUnreachable = false;
         pads::g_natData = nullptr, pads::g_giNext = 0, pads::g_camKeepAt = 0;
         pads::g_stubs.clear();
     };
@@ -262,6 +278,12 @@ static int nativePads() {
     pads::keepFromGame();
     natFrame(b, All);
     CHECK(natGot() == (All & ~(Up | Down | Left | Right | A | B)), "and the menu's buttons are kept from the game through it");
+    g_otherOwns = true;  // the old copy goes only now
+    pads::keepCameraPad(true);
+    pads::shutdown();
+    natFrame(b, All);
+    CHECK(natGot() == 0 && g_natStick[2] == 0, "an old copy unloaded after another took over: the other's filter goes on as it was");
+    g_otherOwns = false;
     pads::shutdown();
     natFrame(b, All);
     CHECK(natGot() == All, "and let go again");
@@ -285,6 +307,26 @@ static int nativePads() {
     pads::tick();
     CHECK(!pads::g_native && pads::g_stubs.empty() && pads::g_giUnreachable, "another start than the game's (some mod's hook): left alone");
     CHECK(pads::g_hidTries == 1 || pads::g_hid, "and darner's own reader is looked for instead");
+
+    // The same patch in a game that does have GameInput.
+    for (auto& v : g_readingVtbl) v = (void*)&fRelease;
+    g_readingVtbl[22] = (void*)&fGamepadState;
+    for (auto& v : g_inputVtbl) v = (void*)&fRelease;
+    for (auto& v : g_kbVtbl) v = (void*)&fRelease;
+    g_kbVtbl[14] = (void*)&fKeyCount, g_kbVtbl[15] = (void*)&fKeyState;
+    g_inputVtbl[4] = (void*)&fCurrent;
+    auto* nt = (IMAGE_NT_HEADERS64*)(b + 0x100);
+    nt->OptionalHeader.SizeOfImage = 0x0B06D000;
+    nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT] = {0x400, 40};
+    auto* gi = (IMAGE_IMPORT_DESCRIPTOR*)(b + 0x400);
+    gi->Name = 0x480, gi->FirstThunk = 0x4C0;
+    strcpy((char*)b + 0x480, "GameInput.dll");
+    ((IMAGE_THUNK_DATA64*)(b + 0x4C0))->u1.Function = (ULONGLONG)&fCreate;
+    another();
+    pads::tick();
+    pads::keepFromGame();
+    CHECK(!pads::g_native && !pads::g_giUnreachable && g_creates == 1 && pads::g_giKeyTables == 1 && padNow() == (0xFFFFu & ~0x3CCu),
+          "the native filter can't go in, but the game has GameInput: the pad and the keyboard are filtered there");
     printf(fails ? "%d failed\n" : "all passed\n", fails);
     return fails;
 }

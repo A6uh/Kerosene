@@ -633,7 +633,8 @@ ULONGLONG g_lastKeep = 0;        // the last frame keepFromGame was asked for (t
 // 0.12.0: the camera modes (Spooner Mode, the Detached Freecam, Ghost Observer, Noclip) keep the whole pad from the game
 // (keepCameraPad): every button, the triggers and the left stick (and the right stick), so a frozen character doesn't
 // walk on the spot. The emulated Xbox pad is written on the reader thread, hence the atomics.
-ULONGLONG g_camKeepAt = 0;                      // the last frame keepCameraPad was asked for (script thread)
+ULONGLONG g_camKeepAt = 0;                      // the last frame keepCameraPad was asked for (script thread); 0: given back
+bool g_camAsked = false;                        // ... since the last tick
 std::atomic<ULONGLONG> g_camEmuUntil{0};        // the emulated pad's buttons, triggers and left stick read 0 until then
 std::atomic<bool> g_camEmuRight{false};         // ... and its right stick
 
@@ -1201,6 +1202,7 @@ static_assert(sizeof(StubData) == 88 && offsetof(NatData, orig) == 88 && offseto
                   offsetof(NatData, seen) == 128 && offsetof(NatData, bits) == 132,
               "the stubs read these offsets");
 NatData* g_natData = nullptr;                // set before the hooks go in, never freed
+bool g_nativeLooked = false;                 // such a layer was found: its functions hooked, or not
 bool g_native = false;                       // the button filter is in
 bool g_nativeWhole = false;                  // ... and the triggers' and both sticks'
 
@@ -1225,7 +1227,7 @@ NatData* nativeStubAt(const BYTE* at, int which) {
     return n && readable(n, sizeof(NatData)) && n->d.magic == kMagic ? n : nullptr;
 }
 
-// Script thread, once. False: not such a layer (GameInput, then).
+// Script thread, until it's true: such a layer, whether the filter went in (g_native) or not. False: not one (so far).
 bool nativeInstall() {
     auto* base = static_cast<BYTE*>(getGameBase());
     if (!base || !nativeLayer(base)) return false;
@@ -1235,7 +1237,7 @@ bool nativeInstall() {
     NatData* const before = nativeStubAt(base + kNatButton, 0);  // an earlier copy's
     if (before) g_natData = before;
     if (!before && (!readable(base + kNatButton, 16) || std::memcmp(base + kNatButton, kButtonStart, sizeof(kButtonStart)) != 0)) {
-        util::log("pads: this layer reads the pads itself, without GameInput, and the game's pad button function isn't what "
+        util::log("pads: this layer hands the game its pads itself, and the game's pad button function isn't what "
                   "1.0.2.1 has (another mod's hook?): pad combos reach the game too");
         return true;
     }
@@ -1274,7 +1276,7 @@ bool nativeInstall() {
     const bool right = put(kNatRight, 3);
     g_nativeWhole = trigger && left && right;
     useStub(&g_natData->d);
-    util::log("pads: this layer reads the pads itself, without GameInput: the d-pad, A and B are kept from the game while the "
+    util::log("pads: this layer hands the game its pads itself: the d-pad, A and B are kept from the game while the "
               "menu is open, and pad combos too, where the game takes its buttons%s",
               g_nativeWhole ? "" : " (a trigger or a stick isn't: see above)");
     return true;
@@ -1289,14 +1291,18 @@ void giInstall() {
     if (now < g_giNext) return;
     g_giNext = now + 3000;
     if (!g_giInput) {
-        if (g_filterEnabled && g_padInput && !g_native && nativeInstall()) {
-            g_giUnreachable = true;  // there is no GameInput to ask
-            return;
-        }
+        // The native pads say nothing about GameInput: it's looked for all the same (the keyboard, or the pad where the
+        // native filter can't go in). darner's native mode has none.
+        if (g_filterEnabled && g_padInput && !g_nativeLooked) g_nativeLooked = nativeInstall();
         const int r = giCreateGuarded();
         if (r == 3) return;  // the game isn't there yet
         if (r != 0) {
             g_giUnreachable = true;
+            if (g_native) {
+                util::log("pads: no GameInput in the game (%s): not needed for the pad here",
+                          r == 1 ? "no gameinput.dll import" : r == 2 ? "GameInputCreate failed" : "a fault");
+                return;
+            }
             util::log("pads: the game's GameInput couldn't be reached (%s; %s): the d-pad of a pad the layer reads from HID "
                       "may also move the game while the menu is open, and a pad the layer doesn't read isn't emulated",
                       r == 1 ? "no gameinput.dll import" : r == 2 ? "GameInputCreate failed" : "a fault",
@@ -1320,7 +1326,7 @@ void giInstall() {
         const int r = giHookGuarded(kKindGamepad);
         if (r != 0) {
             g_giPadDone = true;
-            if (!g_stubs.empty())
+            if (r > 0 && !g_stubs.empty())
                 util::log("pads: the game's own pad input (GameInput): %zu reading table(s) hooked%s%s", g_stubs.size(),
                           g_filterEnabled ? "; keeps the d-pad, A and B from the game while the menu is open, for every pad "
                                             "and every way the layer reads it" : "",
@@ -2566,7 +2572,7 @@ bool drivingMask(unsigned int hide) {
     static bool owned = false;
     const ULONGLONG now = GetTickCount64();
     const bool menuOpen = g_lastKeep && now - g_lastKeep < 110;
-    const bool camera = g_camKeepAt && now - g_camKeepAt < 100;
+    const bool camera = g_camKeepAt != 0;
     if (!g_padInput || !g_filterEnabled || g_stubs.empty() || menuOpen || camera) {
         owned = false;
         return false;
@@ -2603,6 +2609,7 @@ void keepCameraPad(bool rightStick) {
     if (!enabled()) return;  // settings.ini pad_input=0: the pad is the game's
     const ULONGLONG now = GetTickCount64(), until = now + 400;
     g_camKeepAt = now;
+    g_camAsked = true;
     if (!g_filterEnabled) return;  // settings.ini pad_game_filter=0: the game's pad is left alone
     for (StubData* d : g_stubs) {
         d->orUntil = 0;  // nor one the combo guard was handing on
@@ -2637,7 +2644,7 @@ uint32_t xinputBits(uint32_t gi) {
 bool guardPad(uint32_t hide, uint32_t pass, uint32_t passMs) {
     if (!g_padInput || !g_filterEnabled || g_stubs.empty()) return false;
     const ULONGLONG now = GetTickCount64();
-    if (g_camKeepAt && now - g_camKeepAt < 100) pass = 0;  // a camera mode or an addon has the whole pad: nothing is handed on
+    if (g_camKeepAt) pass = 0;  // a camera mode or an addon has the whole pad: nothing is handed on
     const uint32_t keep = ~giBits(hide), bits = giBits(pass);
     const ULONGLONG until = pass && passMs ? now + passMs : 0;
     const ULONGLONG guardUntil = hide || pass ? now + kGuardLapseMs : 0;
@@ -2659,9 +2666,11 @@ bool g_layerButtonsFault = false;
 bool layerButtons(uint32_t* xinput) {
     *xinput = 0;
     if (g_native) {  // the native pads: as the layer last wrote them, before the filter
-        if (!g_padInput || !g_filterEnabled || GetTickCount64() - g_natData->seenAt > kNatStaleMs) return false;
-        *xinput = xinputBits(uint32_t(g_natData->seen));
-        return true;
+        if (!g_padInput || !g_filterEnabled) return false;
+        if (GetTickCount64() - g_natData->seenAt <= kNatStaleMs) {
+            *xinput = xinputBits(uint32_t(g_natData->seen));
+            return true;
+        }
     }
     if (g_layerButtonsFault || !g_padInput || !g_filterEnabled || !g_giInput || g_stubs.empty()) return false;
     uint32_t gi = 0;
@@ -2694,12 +2703,15 @@ void tick() {
     }
     for (const std::string& l : lines) util::log("%s", l.c_str());
     readSettings();
-    // 0.12.0: no camera mode asked for the pad last frame: the game's buttons are its own again but the menu's (the
-    // zeroing lapses by itself 0.4 s after the last ask, as the buttons do).
-    if (g_camKeepAt && GetTickCount64() - g_camKeepAt > 60) {
+    // 0.12.0: no camera mode asked for the pad since the last tick: the game's buttons are its own again but the menu's, and
+    // its triggers and sticks with them. By the frame, not only by the clock: a slow frame doesn't let a button through
+    // before the camera mode or the addon asks again (when frames stop altogether, all of it lapses 0.4 s after the last ask).
+    if (g_camKeepAt && !g_camAsked && GetTickCount64() - g_camKeepAt > 60) {
         g_camKeepAt = 0;
-        for (StubData* d : g_stubs) d->keep = ~kGiNav;
+        g_camEmuUntil.store(0);
+        for (StubData* d : g_stubs) d->keep = ~kGiNav, d->zeroUntil = 0, d->zeroRUntil = 0;
     }
+    g_camAsked = false;
     keyCheck(g_menuKeysAsked);  // with the menu open: where a held W, A, S or D gets to (a few log lines per run)
     g_menuKeysAsked = false;
     publishKeys();  // last frame's keyboard requests (pads::block)
@@ -2742,6 +2754,7 @@ bool blockKey(int vk) {
 
 void shutdown() {
     g_stop.store(true);  // the reader ends at its next wake-up (it holds its own reference to Kerosene.asi)
+    if (instance::otherCopyOwns()) return;  // another copy took the game over: the stubs and what they keep are its now
     for (StubData* d : g_stubs) d->until = 0, d->injUntil = 0, d->zeroUntil = 0, d->zeroRUntil = 0, d->gUntil = 0, d->gkeep = ~0u, d->orUntil = 0;  // the game's own buttons and triggers again at once; the
                                                                    // stubs stay, passing through
     if (g_hid) g_hid->until = 0;
