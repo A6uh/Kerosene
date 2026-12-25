@@ -3,6 +3,7 @@
 // Translations (0.10.0): Settings > Language, by xuanwoa (github.com/xuanwoa, pull request #15).
 #include "kerosene.h"
 #include "drivetrain.h"
+#include "surface_grip.h"
 #include "workshop.h"
 
 #include <ctime>
@@ -744,6 +745,7 @@ int buildMenu() {
             vautodrive::reset();
             vehicles::reset();  // 0.14.1: nothing left indestructible or boosted (#275, #320)
             aimassist::off();
+            surfaceGrip::off();
             bodyshape::off();
             addons::shutdown();
             studio::flush();

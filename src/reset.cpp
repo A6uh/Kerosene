@@ -24,6 +24,7 @@
 // game start (the old files stay moved aside, writes to them stay dropped meanwhile, and you're told).
 #include "kerosene.h"
 #include "drivetrain.h"
+#include "surface_grip.h"
 
 #include <ctime>
 
@@ -76,6 +77,7 @@ void effectsOff() {
     vehicles::reset();  // 0.14.1: Indestructible, Auto Repair (#266, #275), Engine Power and Top Speed Boost (#320)
     aimassist::off();
     addons::event(KEROSENE_EVENT_EFFECTS_OFF);
+    surfaceGrip::off();
 }
 
 // UI fiber: the settings files moved aside and Kerosene reloaded. False when nothing could be moved.
