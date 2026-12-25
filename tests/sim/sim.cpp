@@ -4972,7 +4972,14 @@ static int padKeysRun(int phase) {
         return g_fail ? 1 : 0;
     }
     printf("== 0.11.0 pad combos: every hotkey can be two pad buttons\n");
-    combo(kRB, kLeft); frames(5);
+    {
+        bool got = false;
+        for (WORD b : {kRB, WORD(kRB | kLeft), kLeft, WORD(0)}) {
+            g_simPadButtons = b;
+            for (int i = 0; i < 20; ++i) { frames(1); got = got || (ui::isOpen() && (pads::g_simGuardPass & (kRB | kLeft))); if (b == kRB && i == 2) break; }
+        }
+        CHECK(!got, "RB + Left, held on after it opened the menu: the game gets neither");
+    }
     CHECK(ui::isOpen(), "RB + Left opens the menu (automatic)");
     { auto t = simTexts(); CHECK(simCount(t, "RB+Left: Close") == 1, "the footer: RB+Left: Close"); }
     CHECK(open("Settings") && open("Hotkeys") && selectRow("Noclip", 40), "Settings > Hotkeys > Noclip");
@@ -5139,6 +5146,21 @@ static int padKeysRun(int phase) {
         g_simPadButtons = kB; frames(15);
         CHECK(pads::g_simGuardPass & kB, "and so is one held");
         g_simPadButtons = 0; frames(20);
+        for (int layer = 0; layer < 2; ++layer) {  // held for the game since before the menu opened (on the keyboard)
+            pads::g_simLayerPad = layer; pads::g_simLayerButtons = layer ? kB : 0;
+            g_simPadButtons = kB; frames(15);
+            tap(VK_F7); frames(10);
+            CHECK(ui::isOpen() && !(pads::g_simGuardPass & kB), "B held, then the menu opened with F7: kept while it's open (%d)", layer);
+            tap(VK_F7); frames(10);
+            CHECK(!ui::isOpen() && (pads::g_simGuardPass & kB), "and the game's again once it closes, still held (%d)", layer);
+            tap(VK_F7); frames(10);
+            press(0, layer); frames(5); press(kB, layer); frames(5);
+            for (int i = 0; i < 8 && ui::isOpen(); ++i) { press(0, layer); frames(5); press(kB, layer); frames(5); }
+            frames(20);
+            CHECK(!ui::isOpen() && !(pads::g_simGuardPass & kB), "let go and pressed again for the menu: that one stays the menu's (%d)", layer);
+            g_simPadButtons = 0; pads::g_simLayerButtons = 0; frames(20);
+        }
+        pads::g_simLayerPad = false;
         n0 = g_notes.size();
         combo(kRB, kB);
         CHECK(!(pads::g_simGuardPass & kB), "RB + B with the menu closed: the game doesn't get the combo's B");

@@ -2700,8 +2700,9 @@ LayerBit g_layerOnly[16];
 WORD g_layerPrev = 0;
 // The menu's own buttons (kPadNav) that went down for the open menu: the menu's until they're let go, also once it has
 // closed. Without this, B in a combo (RB + B) and pressed to close the menu was a combo's button that didn't become the
-// combo, and the game got it as a tap right after.
-WORD g_menuTook = 0;
+// combo, and the game got it as a tap right after. Only presses that begin while it's open: a button held for the game
+// since before is the game's again when the menu closes.
+WORD g_menuTook = 0, g_heldPrev = 0;
 constexpr int kLayerFrames = 3;
 constexpr double kLayerSecs = 0.05, kLayerQuiet = 0.1;
 void layerOnly(WORD all, WORD down, double now) {
@@ -2800,11 +2801,13 @@ void padGuard(bool reading, double now) {
     if (win <= 0 || !reading || !all) {  // no guard: the game reads the buttons as it always did
         if (g_guardOn) pads::guardPad(0, 0, 0), g_guardOn = false;
         layerOnlyReset();
+        g_heldPrev = down;
         return;
     }
     layerOnly(all, down, now);
     const WORD heldNow = WORD(down | g_layerPrev);
-    if (isOpen()) g_menuTook |= WORD(heldNow & kPadNav);
+    if (isOpen()) g_menuTook |= WORD(heldNow & ~g_heldPrev & kPadNav);
+    g_heldPrev = heldNow;
     for (int x = 0; x < 16; ++x) {
         const WORD bit = WORD(1u << x);
         if (!(g_menuTook & bit)) continue;
