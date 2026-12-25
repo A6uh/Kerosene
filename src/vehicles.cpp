@@ -54,7 +54,7 @@ std::vector<Request> g_requests;
 bool g_spawnJob = false;
 
 // ---- options state ----
-bool g_god = false, g_autoRepair = false;
+bool g_god = false, g_autoRepair = false, g_alwaysClean = false;
 int g_power = 0;       // index into kPower
 int g_topSpeed = 0;    // percent added (MODIFY_VEHICLE_TOP_SPEED)
 double g_nextSlow = 0;
@@ -847,6 +847,10 @@ void repair(Vehicle v) {
     VEHICLE::SET_VEHICLE_DIRT_LEVEL(v, 0.f);
 }
 
+void clean(const Vehicle& v) {
+    GRAPHICS::REMOVE_DECALS_FROM_VEHICLE(v);
+        VEHICLE::_SET_VEHICLE_WET_LEVEL(v, 0.f);
+    }
 // Indestructible's protection on one vehicle, or taken off it again.
 // 0.14.1 (issue #275 by manyuedefuyun; #266's Turn Everything Off by weishen1121): switching Indestructible off undid
 // it only on the vehicle you were in at that moment, so switched off on foot or after changing cars the car stayed
@@ -1101,7 +1105,7 @@ bool drivetrainSupported(uint64_t model) { return roadVehicle(model); }
 // car they were on (Daniel210191's pull request #320).
 void reset() {
     g_god = false;
-    g_autoRepair = false;
+    g_autoRepair = g_alwaysClean = false;
     unguard();
     g_power = g_topSpeed = 0;
     performance.clear();
