@@ -175,7 +175,7 @@ static int nativePads() {
     // Another copy of Kerosene (a hot reload, or one that takes over), or a fresh start.
     const auto another = [] {
         pads::g_native = pads::g_nativeLooked = pads::g_giUnreachable = false;
-        pads::g_natData = nullptr, pads::g_giNext = 0, pads::g_camKeepAt = 0, pads::g_nativeAt = 0;
+        pads::g_natData = nullptr, pads::g_giNext = 0, pads::g_camKeepAt = 0, pads::g_nativeNext = 0;
         pads::g_giInput = nullptr, pads::g_giPadDone = pads::g_giKeysDone = false, pads::g_giKeyTables = 0;
         pads::g_stubs.clear(), pads::g_addStubs.clear();
         for (auto& v : g_readingVtbl) v = (void*)&fRelease;
@@ -213,8 +213,6 @@ static int nativePads() {
     CHECK(pads::cameraPadKept(), "a camera mode or an addon can have the whole pad");
     CHECK(!pads::g_hid && pads::g_hidTries == 0, "darner's own reader is left alone");
     CHECK(natFrame(All) == All && natTriggers(0.75f, 0.5f) && natSticks(0.5f, -0.5f, 0.25f, -0.25f), "menu closed: the game gets all of it");
-    pads::tick();
-    CHECK(!pads::g_nativeAt, "that the game uses it is seen");
     pads::keepFromGame();
     CHECK(natFrame(All) == (All & ~Nav) && natTriggers(0.75f, 0.5f) && natSticks(0.5f, -0.5f, 0.25f, -0.25f), "menu open: d-pad, A and B kept from the game, the rest not");
     uint32_t got = 0;
@@ -235,7 +233,12 @@ static int nativePads() {
     natFrame(0, 1);
     pads::guardPad(0x8200, 0x8000, 150);
     CHECK(natFrame(0) == 0 && natFrame(0, 1) == Y, "pressed on the second last: handed on to the second only");
-    natFrame(Y), natFrame(0);
+    natFrame(0, 1);
+    pads::guardPad(0x8200, 0, 0);
+    natFrame(Y), natFrame(X, 1), natFrame(0);
+    pads::guardPad(0x8200, 0x8000, 150);
+    CHECK(natFrame(X, 1) == X && natFrame(0) == Y, "another button held on the second meanwhile: the first one's tap is still its own");
+    natFrame(0, 1), natFrame(Y), natFrame(0);
     natPad(0)[0x45C] = 0;
     CHECK(natFrame(0) == 0, "no pad there any more: nothing is pressed on it");
     natPad(0)[0x45C] = 1;
@@ -282,12 +285,29 @@ static int nativePads() {
     pads::g_hidTries = 0;
     pads::tick();
     CHECK(!pads::g_native && pads::g_stubs.empty() && natSlot() == theirs, "something else in the table (some mod's): left alone");
+    CHECK(pads::g_nativeLooked, "for good");
     CHECK(pads::g_hidTries == 1 || pads::g_hid, "and darner's own reader is looked for instead");
-    another();
-    b = natImage();
-    memset(b + pads::kNatPad, 0, 8);
-    pads::tick();
-    CHECK(!pads::g_native && pads::g_stubs.empty(), "no table yet: nothing is touched");
+    for (const bool gameInput : {false, true}) {
+        printf("-- the pad objects made late, %s GameInput\n", gameInput ? "with" : "without");
+        another();
+        b = natImage(gameInput);
+        void* const table = b + kTable;
+        memset(b + pads::kNatPad, 0, 8);
+        pads::tick();
+        CHECK(!pads::g_native && !pads::g_nativeLooked && pads::g_giUnreachable == !gameInput && pads::g_stubs.size() == size_t(gameInput),
+              "no table yet: GameInput is settled, the native pads aren't");
+        memcpy(b + pads::kNatPad, &table, 8);
+        pads::tick();
+        CHECK(!pads::g_native, "not looked at again at once");
+        pads::g_nativeNext = 0;
+        pads::tick();
+        CHECK(pads::g_native && pads::g_nativeLooked && pads::g_stubs.size() == 1 && pads::g_stubs[0] == &pads::g_natData->d &&
+                  pads::g_addStubs.size() == size_t(gameInput), "the table is there: the filter goes in, and it's the only one");
+        pads::guardPad(0x8200, 0, 0);
+        g_layerButtons = 0x800 | 0x20 | 0x10;
+        CHECK(natFrame(RB | Y | X) == X && (!gameInput || padNow() == (0x800u | 0x20 | 0x10)), "RB + Y held: the game gets neither, and GameInput is left alone");
+        pads::shutdown();
+    }
 
     // Such a layer that has GameInput for mods, whether or not what comes out of it goes to the game.
     another();

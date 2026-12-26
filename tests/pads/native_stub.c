@@ -21,11 +21,11 @@ typedef struct {
     volatile u32 gkeep, orBits;
     volatile u64 orUntil, gUntil;
     // The native pads' own.
-    volatile u64 calledAt;  // +88  when the game last updated a pad object
-    volatile u64 seenAt;    // +96  when one with a pad was last updated
-    u8* volatile owner;     // +104 the pad object a button was last down on: a press handed on later is its alone
-    volatile u32 seen;      // +112 its buttons, before the filter (GameInput's bits)
-    u32 bits[16];           // +116 the game's button numbers as GameInput's bits
+    volatile u64 seenAt;    // +88  when a pad object with a pad was last updated
+    u8* volatile active;    // +96  the pad object any button was last down on
+    volatile u32 seen;      // +104 its buttons, before the filter (GameInput's bits)
+    u32 bits[16];           // +108 the game's button numbers as GameInput's bits
+    u8* volatile owner[16]; // +176 each button's: the pad object it was last down on. A press handed on later is its alone
 } Nat;
 
 // The pad object, as the update leaves it.
@@ -42,22 +42,21 @@ void natUpdate(u8* pad) {
     u64 now;
     u32 was, is, raw = 0, keep = ~0u, add = 0, n;
     d->orig(pad);
-    now = d->now();
-    d->calledAt = now;
     if (THERE(pad) != 1) return;
+    now = d->now();
     was = is = BUTTONS(pad);
     for (n = 2; n < 16; ++n)
-        if (was >> n & 1) raw |= d->bits[n];
-    if (raw || !d->owner) d->owner = pad;
-    if (d->owner == pad) d->seen = raw, d->seenAt = now;
+        if (was >> n & 1) raw |= d->bits[n], d->owner[n] = pad;
+    if (raw || !d->active) d->active = pad;
+    if (d->active == pad) d->seen = raw, d->seenAt = now;
     if (now < d->until) keep = d->keep;
     if (now < d->gUntil) {
         keep &= d->gkeep;
-        if (now < d->orUntil && d->owner == pad) add = d->orBits;
+        if (now < d->orUntil) add = d->orBits;
     }
     for (n = 2; n < 16; ++n) {
         const u32 bit = d->bits[n], one = 1u << n;
-        const u32 down = (add & bit) || ((was & one) && (keep & bit));
+        const u32 down = ((add & bit) && d->owner[n] == pad) || ((was & one) && (keep & bit));
         if (!bit || down == (was >> n & 1)) continue;
         is ^= one;
         VALUE(pad, n) = down ? 0x3F800000u : 0;
