@@ -6,7 +6,7 @@ rem                                        imports, d-pad / A / B left out while
 rem                                        0.4 s later, shared by a second copy after a hot reload), the HID reader
 rem                                        thread starting and stopping by itself, and the Xbox-pad emulation on a
 rem                                        fake layer that imports XInput (fake_layer.dll)
-rem                                        and a layer without GameInput (the game's own pad functions)
+rem                                        and a layer that hands the game its pads itself
 rem   tests\pads\run-pads-test.cmd live    20 s of what Kerosene reads from your controllers right now: plug in or
 rem                                        pair a pad (USB or Bluetooth), press buttons, move the sticks
 rem
