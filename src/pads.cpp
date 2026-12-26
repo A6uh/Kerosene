@@ -1291,8 +1291,9 @@ void giInstall() {
     if (now < g_giNext) return;
     g_giNext = now + 3000;
     if (!g_giInput) {
-        // The native pads say nothing about GameInput: it's looked for all the same (the keyboard, or the pad where the
-        // native filter can't go in). darner's native mode has none.
+        // A native layer can have GameInput for mods and still not hand the game what comes out of it, so its pads are
+        // filtered at the game's own functions either way. GameInput is looked for all the same: the keyboard, and the
+        // pad where the native filter can't go in.
         if (g_filterEnabled && g_padInput && !g_nativeLooked) g_nativeLooked = nativeInstall();
         const int r = giCreateGuarded();
         if (r == 3) return;  // the game isn't there yet
@@ -1322,7 +1323,8 @@ void giInstall() {
     }
     // The gamepad reading: the menu's filter (once a pad is seen) and the keyboard's throttle and brake (at once: a
     // layer builds its stand-in pad from the keyboard with no pad there). One stub does both.
-    if (!g_giPadDone && ((g_filterEnabled && g_padSeen) || g_driveEnabled)) {
+    // Not with the native filter in: one is enough, and that one is the last before the game.
+    if (!g_giPadDone && !g_native && ((g_filterEnabled && g_padSeen) || g_driveEnabled)) {
         const int r = giHookGuarded(kKindGamepad);
         if (r != 0) {
             g_giPadDone = true;

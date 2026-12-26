@@ -327,6 +327,43 @@ static int nativePads() {
     pads::keepFromGame();
     CHECK(!pads::g_native && !pads::g_giUnreachable && g_creates == 1 && pads::g_giKeyTables == 1 && padNow() == (0xFFFFu & ~0x3CCu),
           "the native filter can't go in, but the game has GameInput: the pad and the keyboard are filtered there");
+    // Such a layer that has GameInput for mods, whether or not what comes out of it goes to the game.
+    another();
+    pads::g_giInput = nullptr, pads::g_giPadDone = pads::g_giKeysDone = false;
+    b = natImage();
+    if (!b) { printf("FAIL no room for a third made-up image\n"); return 1; }
+    b[0x7A4150] = 0xE9, memset(b + 0x7A4155, 0xCC, 14);
+    nt = (IMAGE_NT_HEADERS64*)(b + 0x100);
+    nt->OptionalHeader.SizeOfImage = 0x0B06D000;
+    nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT] = {0x400, 40};
+    gi = (IMAGE_IMPORT_DESCRIPTOR*)(b + 0x400);
+    gi->Name = 0x480, gi->FirstThunk = 0x4C0;
+    strcpy((char*)b + 0x480, "GameInput.dll");
+    ((IMAGE_THUNK_DATA64*)(b + 0x4C0))->u1.Function = (ULONGLONG)&fCreate;
+    g_gameBase = b;
+    for (auto& v : g_readingVtbl) v = (void*)&fRelease;  // without the last test's stubs
+    g_readingVtbl[22] = (void*)&fGamepadState;
+    g_kbVtbl[14] = (void*)&fKeyCount, g_kbVtbl[15] = (void*)&fKeyState;
+    pads::g_giKeyTables = 0;
+    pads::tick();
+    CHECK(pads::g_native && !pads::g_giUnreachable && pads::g_stubs.size() == 1 && g_readingVtbl[22] == (void*)&fGamepadState,
+          "GameInput and the native pads together: the pad is filtered at the game's functions only");
+    CHECK(pads::g_giKeyTables == 1, "and the keyboard in GameInput, as before");
+    pads::guardPad(0x8200, 0, 0);
+    g_layerButtons = 0;  // GameInput doesn't have the pad the game gets
+    natFrame(b, RB | Y | X);
+    CHECK(natGot() == X, "RB + Y held, the game's pad not from GameInput: it gets neither, and still gets X");
+    CHECK(pads::layerButtons(&got) && got == (0x8200u | 0x4000), "the guarded buttons are still known, from what the game was given");
+    g_layerButtons = 0x800 | 0x20 | 0x10;  // the game's pad from GameInput: RB, Y, X
+    const uint32_t out = padNow();
+    natFrame(b, (out & 0x800 ? RB : 0) | (out & 0x20 ? Y : 0) | (out & 0x10 ? X : 0));
+    CHECK(natGot() == X, "RB + Y held, the game's pad from GameInput: the same");
+    CHECK(pads::layerButtons(&got) && got == (0x8200u | 0x4000), "and the guarded buttons are known there too");
+    pads::guardPad(0, 0, 0);
+    pads::keepFromGame();
+    natFrame(b, All);
+    CHECK(natGot() == (All & ~(Up | Down | Left | Right | A | B)), "menu open: d-pad, A and B kept from the game");
+    pads::shutdown();
     printf(fails ? "%d failed\n" : "all passed\n", fails);
     return fails;
 }
