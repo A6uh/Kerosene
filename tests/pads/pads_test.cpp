@@ -144,6 +144,9 @@ static BYTE* natImage() {
     dos->e_magic = IMAGE_DOS_SIGNATURE, dos->e_lfanew = 0x100;
     auto* nt = (IMAGE_NT_HEADERS64*)(b + 0x100);
     nt->Signature = IMAGE_NT_SIGNATURE, nt->FileHeader.TimeDateStamp = KEROSENE_GAME_BUILD;
+#ifndef PADS_REAL_HOOKS
+    inlinehook::g_puts = 0;  // a fresh game: the stand-in's page is the image's own
+#endif
     const struct { uint32_t rva; void* fn; } f[] = {{0x439EEF0, (void*)&gameTrigger}, {0x1FEC90, (void*)&gameLeft}, {0x20CD2B0, (void*)&gameRight}};
     const BYTE button[] = {0xB8, 1, 0, 0, 0, 0xC4, 0xE2, 0x69, 0xF7, 0xC0, 0x45, 0x85, 0xC0, 0x74, 0x07,  // eax = 1 << number; pressed?
                            0x09, 0x81, 0xA8, 0x04, 0, 0, 0xC3,                                            // or [pad+4A8h],eax
@@ -268,6 +271,7 @@ static int nativePads() {
         pads::g_native = pads::g_nativeWhole = pads::g_nativeLooked = pads::g_giUnreachable = false;
         pads::g_natData = nullptr, pads::g_giNext = 0, pads::g_camKeepAt = 0;
         pads::g_stubs.clear();
+        pads::g_addStubs.clear();
     };
     pads::NatData* const data = pads::g_natData;
     memcpy(was, b + 0x439EEB0, 16);
@@ -346,8 +350,9 @@ static int nativePads() {
     g_kbVtbl[14] = (void*)&fKeyCount, g_kbVtbl[15] = (void*)&fKeyState;
     pads::g_giKeyTables = 0;
     pads::tick();
-    CHECK(pads::g_native && !pads::g_giUnreachable && pads::g_stubs.size() == 1 && g_readingVtbl[22] == (void*)&fGamepadState,
-          "GameInput and the native pads together: the pad is filtered at the game's functions only");
+    CHECK(pads::g_nativeWhole && !pads::g_giUnreachable && pads::g_stubs.size() == 1 && pads::g_stubs[0] == &pads::g_natData->d,
+          "GameInput and the native pads together: the pad is kept from the game at its own functions");
+    CHECK(pads::g_addStubs.size() == 1 && g_readingVtbl[22] != (void*)&fGamepadState, "GameInput's pad reading has a stub too, for the throttle and brake");
     CHECK(pads::g_giKeyTables == 1, "and the keyboard in GameInput, as before");
     pads::guardPad(0x8200, 0, 0);
     g_layerButtons = 0;  // GameInput doesn't have the pad the game gets
@@ -356,6 +361,7 @@ static int nativePads() {
     CHECK(pads::layerButtons(&got) && got == (0x8200u | 0x4000), "the guarded buttons are still known, from what the game was given");
     g_layerButtons = 0x800 | 0x20 | 0x10;  // the game's pad from GameInput: RB, Y, X
     const uint32_t out = padNow();
+    CHECK(out == (0x800u | 0x20 | 0x10), "nothing is kept from the game in GameInput: the pad isn't filtered twice");
     natFrame(b, (out & 0x800 ? RB : 0) | (out & 0x20 ? Y : 0) | (out & 0x10 ? X : 0));
     CHECK(natGot() == X, "RB + Y held, the game's pad from GameInput: the same");
     CHECK(pads::layerButtons(&got) && got == (0x8200u | 0x4000), "and the guarded buttons are known there too");
@@ -363,6 +369,73 @@ static int nativePads() {
     pads::keepFromGame();
     natFrame(b, All);
     CHECK(natGot() == (All & ~(Up | Down | Left | Right | A | B)), "menu open: d-pad, A and B kept from the game");
+    CHECK(g_natTrig[0] == 0.75f && g_natTrig[1] == 0.75f && g_natStick[0] == 0.5f && g_natStick[2] == 0.25f, "menu open: triggers and sticks stay the game's");
+    CHECK(pads::cameraPadKept(), "all four in here too: a camera mode or an addon can have the whole pad");
+    pads::keepCameraPad(false);
+    natFrame(b, All);
+    CHECK(natGot() == 0 && g_natTrig[0] == 0 && g_natTrig[1] == 0 && g_natStick[0] == 0 && g_natStick[1] == 0 && g_natStick[2] == 0.25f,
+          "a camera mode: buttons, triggers and left stick rest, the right stick doesn't");
+    pads::keepCameraPad(true);
+    natFrame(b, All);
+    CHECK(g_natStick[2] == 0 && g_natStick[3] == 0, "and the right stick when it's asked for");
+    CHECK(padNow() == (0x800u | 0x20 | 0x10), "GameInput's own reading is left alone by all of that");
+    // W and S in the driver's seat, where the layer leaves them out of its pad: added in GameInput, as without the native filter.
+    {
+        const ULONGLONG t = GetTickCount64();
+        g_layerButtons = 0, g_layerRT = 0, g_layerLT = 0;
+        g_inDriverSeat = true;
+        pads::driveStep(true, false, t);
+        padNow();
+        CHECK(padFloat(2) == 1.0f && padFloat(1) == 0.0f, "driver's seat, the layer leaving W out: full throttle added in GameInput, no brake");
+        pads::driveStep(true, true, t + 120);
+        padNow();
+        CHECK(padFloat(1) == 1.0f && padFloat(2) == 1.0f, "W and S: throttle and brake");
+        pads::driveStep(false, false, t + 150);
+        padNow();
+        CHECK(padFloat(1) == 0.0f && padFloat(2) == 0.0f, "keys let go: the triggers are the layer's again at once");
+        pads::driveStep(true, false, t + 400);
+        pads::shutdown();
+        padNow();
+        CHECK(padFloat(2) == 0.0f, "Kerosene goes away: nothing is added any more");
+        g_inDriverSeat = false;
+    }
+    natFrame(b, All);
+    CHECK(natGot() == All && g_natTrig[0] == 0.75f && g_natStick[0] == 0.5f && g_natStick[2] == 0.25f, "and all of the pad is the game's again");
+
+    // Another copy of Kerosene is in the middle of putting its filter in: this one waits, then leaves it alone.
+    another();
+    pads::g_giInput = nullptr, pads::g_giPadDone = pads::g_giKeysDone = false;
+    b = natImage();
+    if (!b) { printf("FAIL no room for a fourth made-up image\n"); return 1; }
+    b[0x7A4150] = 0xE9, memset(b + 0x7A4155, 0xCC, 14);
+    g_gameBase = b;
+    BYTE start[16];
+    memcpy(start, b + 0x439EEB0, 16);
+    HANDLE go = CreateEventW(nullptr, TRUE, FALSE, nullptr), has = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    HANDLE events[2] = {go, has};
+    HANDLE other = CreateThread(nullptr, 0, [](void* p) -> DWORD {
+        HANDLE* e = (HANDLE*)p;
+        wchar_t name[64];
+        swprintf(name, 64, L"Local\\KeroseneNativePads-%lu", (unsigned long)GetCurrentProcessId());
+        HANDLE m = CreateMutexW(nullptr, FALSE, name);
+        WaitForSingleObject(m, INFINITE);
+        SetEvent(e[1]);
+        WaitForSingleObject(e[0], INFINITE);
+        ReleaseMutex(m);
+        CloseHandle(m);
+        return 0;
+    }, events, 0, nullptr);
+    WaitForSingleObject(has, 5000);
+    const ULONGLONG waitedFrom = GetTickCount64();
+    pads::tick();
+    CHECK(!pads::g_native && pads::g_stubs.empty() && !memcmp(start, b + 0x439EEB0, 16) && GetTickCount64() - waitedFrom >= 1500,
+          "another copy is putting the filter in: waited for, then nothing of the game's is changed");
+    SetEvent(go);
+    WaitForSingleObject(other, 5000);
+    CloseHandle(other), CloseHandle(go), CloseHandle(has);
+    another();
+    pads::tick();
+    CHECK(pads::g_nativeWhole && memcmp(start, b + 0x439EEB0, 16) != 0, "once that copy is done, the filter goes in as usual");
     pads::shutdown();
     printf(fails ? "%d failed\n" : "all passed\n", fails);
     return fails;

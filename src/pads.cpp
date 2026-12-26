@@ -616,6 +616,10 @@ constexpr uint32_t kKindKeyboard = 0x10, kKindGamepad = 0x40000;
 constexpr int kSlotGamepadState = 22;
 
 std::vector<StubData*> g_stubs;  // script thread only
+// With the native pad filter in (below), the GameInput gamepad stubs: they keep nothing from the game there (the pad is
+// filtered once, at the game's own functions), and only add the keyboard's throttle and brake (inject), as before.
+std::vector<StubData*> g_addStubs;
+extern bool g_native;
 bool g_settingsRead = false;
 bool g_filterEnabled = true;     // settings.ini pad_game_filter
 bool g_emuEnabled = true;        // settings.ini pad_emulation
@@ -741,6 +745,13 @@ void useStub(StubData* d) {
     for (StubData* s : g_stubs)
         if (s == d) return;
     g_stubs.push_back(d);
+}
+// A GameInput gamepad stub's.
+void useGiStub(StubData* d) {
+    if (!g_native) return useStub(d);
+    for (StubData* s : g_addStubs)
+        if (s == d) return;
+    g_addStubs.push_back(d);
 }
 
 // ---- the keyboard: only the menu's keys kept from the game ----------------------------------------------------
@@ -941,7 +952,7 @@ bool hookReadingTable(void** vtbl) {
         d->gUntil = 0;   // an earlier copy's guard (a hot reload): nothing kept until this one guards
         d->gkeep = ~0u;
         d->orUntil = 0;
-        useStub(d);
+        useGiStub(d);
         return true;
     }
     // 0.12.0: an older copy's stub (a hot reload from 0.11.1 or earlier) can't zero the sticks: a new one takes its
@@ -957,7 +968,7 @@ bool hookReadingTable(void** vtbl) {
     StubData* d = makeStub(cur, &code);
     if (!d) return false;
     if (!writeSlot(&vtbl[kSlotGamepadState], code)) return false;  // the stub stays unused: harmless
-    useStub(d);
+    useGiStub(d);
     return true;
 }
 
@@ -1227,10 +1238,37 @@ NatData* nativeStubAt(const BYTE* at, int which) {
     return n && readable(n, sizeof(NatData)) && n->d.magic == kMagic ? n : nullptr;
 }
 
+// One copy of Kerosene at a time in nativeInstall: two (a hot reload, one taking over) share the block the stubs read,
+// and what each function's stub calls on is written there before its hook goes in.
+constexpr DWORD kNatLockMs = 2000;
+struct NatLock {
+    HANDLE m = nullptr;
+    bool held = false;
+    NatLock() {
+        wchar_t name[64];
+        std::swprintf(name, 64, L"Local\\KeroseneNativePads-%lu", static_cast<unsigned long>(GetCurrentProcessId()));
+        m = CreateMutexW(nullptr, FALSE, name);
+        const DWORD r = m ? WaitForSingleObject(m, kNatLockMs) : WAIT_FAILED;
+        held = r == WAIT_OBJECT_0 || r == WAIT_ABANDONED;  // abandoned: that copy went mid-way; what it put in is taken over
+    }
+    ~NatLock() {
+        if (held) ReleaseMutex(m);
+        if (m) CloseHandle(m);
+    }
+    NatLock(const NatLock&) = delete;
+    NatLock& operator=(const NatLock&) = delete;
+};
+
 // Script thread, until it's true: such a layer, whether the filter went in (g_native) or not. False: not one (so far).
 bool nativeInstall() {
     auto* base = static_cast<BYTE*>(getGameBase());
     if (!base || !nativeLayer(base)) return false;
+    const NatLock lock;
+    if (!lock.held) {
+        util::log("pads: another copy of Kerosene is still putting its filter in front of the game's pad functions: "
+                  "left to it, nothing changed here");
+        return true;
+    }
     // The button function's start in build 1.0.2.1: mov eax,1 / shlx eax,eax,edx. ViceHook's hookInstall can't take a
     // function that begins like that (its MinHook doesn't know the second instruction), hence Kerosene's own.
     static const BYTE kButtonStart[] = {0xB8, 0x01, 0x00, 0x00, 0x00, 0xC4, 0xE2, 0x69, 0xF7, 0xC0};
@@ -1292,8 +1330,8 @@ void giInstall() {
     g_giNext = now + 3000;
     if (!g_giInput) {
         // A native layer can have GameInput for mods and still not hand the game what comes out of it, so its pads are
-        // filtered at the game's own functions either way. GameInput is looked for all the same: the keyboard, and the
-        // pad where the native filter can't go in.
+        // filtered at the game's own functions either way. GameInput is looked for all the same: the keyboard, the
+        // throttle and brake, and the pad where the native filter can't go in.
         if (g_filterEnabled && g_padInput && !g_nativeLooked) g_nativeLooked = nativeInstall();
         const int r = giCreateGuarded();
         if (r == 3) return;  // the game isn't there yet
@@ -1323,12 +1361,17 @@ void giInstall() {
     }
     // The gamepad reading: the menu's filter (once a pad is seen) and the keyboard's throttle and brake (at once: a
     // layer builds its stand-in pad from the keyboard with no pad there). One stub does both.
-    // Not with the native filter in: one is enough, and that one is the last before the game.
-    if (!g_giPadDone && !g_native && ((g_filterEnabled && g_padSeen) || g_driveEnabled)) {
+    // With the native filter in, that one keeps the pad from the game (one is enough, and it's the last before the game):
+    // the stub here only adds the throttle and brake then, where the layer hands the game what GameInput gives.
+    if (!g_giPadDone && (g_native ? g_driveEnabled : ((g_filterEnabled && g_padSeen) || g_driveEnabled))) {
         const int r = giHookGuarded(kKindGamepad);
         if (r != 0) {
             g_giPadDone = true;
-            if (r > 0 && !g_stubs.empty())
+            if (r > 0 && g_native && !g_addStubs.empty())
+                util::log("pads: the game's own pad input (GameInput): %zu reading table(s) hooked, only for W and S as the "
+                          "throttle and brake in the driver's seat when the layer leaves them out; nothing is kept from the "
+                          "game there", g_addStubs.size());
+            else if (r > 0 && !g_native && !g_stubs.empty())
                 util::log("pads: the game's own pad input (GameInput): %zu reading table(s) hooked%s%s", g_stubs.size(),
                           g_filterEnabled ? "; keeps the d-pad, A and B from the game while the menu is open, for every pad "
                                             "and every way the layer reads it" : "",
@@ -2381,7 +2424,7 @@ bool g_driveFault = false;
 int g_driveSaid = 0;             // 1: said the layer leaves them out; 2: said it has them
 
 void inject(ULONGLONG until, float lt, float rt) {
-    for (StubData* d : g_stubs) {
+    for (StubData* d : g_native ? g_addStubs : g_stubs) {
         if (!until) d->injUntil = 0;  // first: the stub stops adding before the values change
         d->injLT = lt, d->injRT = rt;
         if (until) d->injUntil = until;
@@ -2433,7 +2476,7 @@ void driveStep(bool w, bool s, ULONGLONG now) {
 
 // Script thread, every frame (natives are safe here).
 void driveAssist() {
-    if (!g_driveEnabled || g_driveFault || g_stubs.empty() || !g_giInput) return;
+    if (!g_driveEnabled || g_driveFault || (g_native ? g_addStubs : g_stubs).empty() || !g_giInput) return;
     const bool keys = !g_allKeysLast && gameInFront();
     const bool w = keys && GetAsyncKeyState('W') < 0, s = keys && GetAsyncKeyState('S') < 0;
     driveStep(w, s, GetTickCount64());
@@ -2759,6 +2802,7 @@ void shutdown() {
     if (instance::otherCopyOwns()) return;  // another copy took the game over: the stubs and what they keep are its now
     for (StubData* d : g_stubs) d->until = 0, d->injUntil = 0, d->zeroUntil = 0, d->zeroRUntil = 0, d->gUntil = 0, d->gkeep = ~0u, d->orUntil = 0;  // the game's own buttons and triggers again at once; the
                                                                    // stubs stay, passing through
+    for (StubData* d : g_addStubs) d->injUntil = 0;
     if (g_hid) g_hid->until = 0;
     if (g_emu) g_emu->block = 0;
     g_camEmuUntil.store(0);
