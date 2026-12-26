@@ -1261,8 +1261,11 @@ bool nativeInstall() {
     g_natData = n;
     g_native = true;
     // It can go in after GameInput's pad stub, which had the whole filter until now: that one only adds the throttle and
-    // brake from here on, so the pad isn't filtered twice.
+    // brake from here on, so the pad isn't filtered twice. What it still keeps (the press that closed the menu) goes on here.
     for (StubData* d : g_stubs) {
+        if (d->until > n->d.until) n->d.keep = uint32_t(d->keep), n->d.until = ULONGLONG(d->until);
+        if (d->zeroUntil > n->d.zeroUntil) n->d.zeroUntil = ULONGLONG(d->zeroUntil);
+        if (d->zeroRUntil > n->d.zeroRUntil) n->d.zeroRUntil = ULONGLONG(d->zeroRUntil);
         d->until = d->zeroUntil = d->zeroRUntil = d->gUntil = d->orUntil = 0;
         d->gkeep = ~0u;
         useGiStub(d);

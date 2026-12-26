@@ -299,10 +299,12 @@ static int nativePads() {
         memcpy(b + pads::kNatPad, &table, 8);
         pads::tick();
         CHECK(!pads::g_native, "not looked at again at once");
+        pads::keepFromGame();  // the menu's last frame
         pads::g_nativeNext = 0;
         pads::tick();
         CHECK(pads::g_native && pads::g_nativeLooked && pads::g_stubs.size() == 1 && pads::g_stubs[0] == &pads::g_natData->d &&
                   pads::g_addStubs.size() == size_t(gameInput), "the table is there: the filter goes in, and it's the only one");
+        CHECK(natFrame(All) == (gameInput ? All & ~Nav : All), "what GameInput's filter still kept from the game (the menu just closed) is kept on");
         pads::guardPad(0x8200, 0, 0);
         g_layerButtons = 0x800 | 0x20 | 0x10;
         CHECK(natFrame(RB | Y | X) == X && (!gameInput || padNow() == (0x800u | 0x20 | 0x10)), "RB + Y held: the game gets neither, and GameInput is left alone");
