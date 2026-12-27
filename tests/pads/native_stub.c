@@ -8,6 +8,21 @@ typedef unsigned char u8;
 typedef unsigned int u32;
 typedef unsigned long long u64;
 
+// What is known of one pad object's buttons (GameInput's bits; the times by the game's button number).
+typedef struct {
+    u8* pad;       // +0   whose: null, free
+    u64 at;        // +8   its last update with a pad there; 0: none, or the pad went
+    u32 was;       // +16  down at that update, before the filter
+    u32 given;     // +20  of those, the presses the game has got
+    u32 passed;    // +24  and of those, the ones the combo guard handed on: the game's until they're let go
+    u32 owed;      // +28  let go, and the game never got the press: it can still be handed on
+    u32 late;      // +32  such presses, being handed on now
+    u32 unused;
+    u64 from[16];  // +40  when each was pressed
+    u64 letGo[16]; // +168 when each was let go
+    u64 over[16];  // +296 when the one being handed on is over
+} Pad;
+
 typedef struct {
     // As StubData, which the rest of pads.cpp writes.
     void (*orig)(u8* pad);  // the update that was in the table
@@ -25,7 +40,7 @@ typedef struct {
     u8* volatile active;    // +96  the pad object any button was last down on
     volatile u32 seen;      // +104 its buttons, before the filter (GameInput's bits)
     u32 bits[16];           // +108 the game's button numbers as GameInput's bits
-    u8* volatile owner[16]; // +176 each button's: the pad object it was last down on. A press handed on later is its alone
+    Pad pads[4];            // +176 the game has four
 } Nat;
 
 // The pad object, as the update leaves it.
@@ -35,31 +50,71 @@ typedef struct {
 #define VALUE(p, n) (((volatile u32*)((p) + 0x48))[n])    // floats: 0 and 1 the triggers, then a button's number
 #define STICK(p, n) (((volatile u32*)((p) + 0x38))[n])    // floats: left x y, right x y
 
-// The GameInput stub's rules, in its order. A button Kerosene doesn't know, or one that isn't changed: as the layer has it.
+// The GameInput stub's rules, but what the combo guard hands on is never made up here: orBits only lets through a press this
+// pad object really had and the game didn't get, once, on that pad object. (Kerosene reads the pads by itself too, and all
+// of them as one, so it can't say whose a press was.) Not one from longer ago than this, nor from before the pad went.
+#define kOwedMs 300
+#define kTapMs 60  // a tap handed on is as long as it was, and this at least
+
+// A button Kerosene doesn't know, or one that isn't changed: as the layer has it.
 void natUpdate(u8* pad) {
     Nat* volatile at = (Nat*)0x1122334455667788ull;  // volatile: one copy of the address in the code
     Nat* d = at;
+    Pad* p = d->pads;
     u64 now;
-    u32 was, is, raw = 0, keep = ~0u, add = 0, n;
+    u32 was, is, raw = 0, keep = ~0u, guard = ~0u, add = 0, ended, on, n;
     d->orig(pad);
-    if (THERE(pad) != 1) return;
+    for (n = 0; n < 3 && p->pad != pad && p->pad; ++n) ++p;
+    if (THERE(pad) != 1) {
+        if (p->pad == pad) p->at = 0;
+        return;
+    }
     now = d->now();
+    if (p->pad != pad || now - p->at > kOwedMs) p->pad = pad, p->was = p->given = p->passed = p->owed = p->late = 0;
+    p->at = now;
     was = is = BUTTONS(pad);
     for (n = 2; n < 16; ++n)
-        if (was >> n & 1) raw |= d->bits[n], d->owner[n] = pad;
+        if (was >> n & 1) raw |= d->bits[n];
     if (raw || !d->active) d->active = pad;
     if (d->active == pad) d->seen = raw, d->seenAt = now;
     if (now < d->until) keep = d->keep;
     if (now < d->gUntil) {
-        keep &= d->gkeep;
+        guard = d->gkeep;
         if (now < d->orUntil) add = d->orBits;
     }
+    ended = 0;
+    for (n = 2; n < 16; ++n) {
+        const u32 bit = d->bits[n];
+        if (raw & ~p->was & bit) {  // pressed
+            p->from[n] = now;
+            p->given &= ~bit, p->passed &= ~bit, p->owed &= ~bit;
+        }
+        if (p->late & bit && (now >= p->over[n] || !(add & bit))) p->late &= ~bit, ended |= bit;
+        if (p->was & ~raw & bit) {  // let go
+            p->letGo[n] = now;
+            if (!(p->given & bit)) p->owed |= bit;
+            else if (add & bit && now < p->from[n] + kTapMs) p->late |= bit, p->over[n] = p->from[n] + kTapMs;
+            p->given &= ~bit, p->passed &= ~bit;
+        }
+        if (p->owed & bit) {
+            u64 tap = p->letGo[n] - p->from[n];
+            if (now - p->letGo[n] > kOwedMs) p->owed &= ~bit;
+            else if (add & ~p->late & ~ended & bit) {
+                if (tap < kTapMs) tap = kTapMs;
+                p->owed &= ~bit, p->late |= bit, p->over[n] = now + tap;
+            }
+        }
+    }
+    p->was = raw;
+    add &= ~p->late & ~ended;  // the end of one press is seen before the next one comes
+    p->passed |= raw & add;
+    p->given |= raw & ((keep & guard) | p->passed);
+    on = (raw & ((keep & (guard | p->passed)) | add)) | p->late;
     for (n = 2; n < 16; ++n) {
         const u32 bit = d->bits[n], one = 1u << n;
-        const u32 down = ((add & bit) && d->owner[n] == pad) || ((was & one) && (keep & bit));
-        if (!bit || down == (was >> n & 1)) continue;
+        if (!bit || !(on & bit) == !(was & one)) continue;
         is ^= one;
-        VALUE(pad, n) = down ? 0x3F800000u : 0;
+        VALUE(pad, n) = on & bit ? 0x3F800000u : 0;
     }
     if (is != was) PRESSED(pad) = BUTTONS(pad) = is;
     if (now < d->zeroUntil) VALUE(pad, 0) = VALUE(pad, 1) = STICK(pad, 0) = STICK(pad, 1) = 0;

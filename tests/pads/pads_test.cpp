@@ -230,7 +230,7 @@ static int nativePads() {
     CHECK(natFrame(0) == Y, "a short tap of Y is handed on after it was let go");
     CHECK(natFrame(0, 1) == 0, "but not to another pad object: the tap was the first one's");
     pads::guardPad(0x8200, 0, 0);
-    CHECK(natFrame(RB | Y | X, 1) == X, "what is kept is kept on every pad object");
+    CHECK(natFrame(0) == 0 && natFrame(RB | Y | X, 1) == X, "what is kept is kept on every pad object");
     natFrame(0, 1);
     pads::guardPad(0x8200, 0x8000, 150);
     CHECK(natFrame(0) == 0 && natFrame(0, 1) == Y, "pressed on the second last: handed on to the second only");
@@ -258,6 +258,58 @@ static int nativePads() {
     Sleep(80);
     pads::tick();   // a whole frame without an ask
     CHECK(natFrame(All) == (All & ~Nav) && natTriggers(0.75f, 0.5f) && natSticks(0.5f, -0.5f, 0.25f, -0.25f), "nobody asks any more: it all comes back (the menu's buttons after the 0.4 s)");
+    Sleep(450);
+
+    printf("-- what the combo guard hands on is a press that was kept back, on the pad it was on\n");
+    const auto guard = [](bool pass) { pads::guardPad(0x8200, pass ? 0x0200 : 0, 150); };  // RB of RB + Y
+    const auto rest = [&] { guard(false), natFrame(0), natFrame(0, 1); Sleep(350); guard(false), natFrame(0), natFrame(0, 1); };
+    rest();
+    natFrame(RB), natFrame(0);  // RB was once pressed on the first
+    Sleep(350);
+    guard(true);
+    CHECK(natFrame(0) == 0 && natFrame(0, 1) == 0, "a tap only Kerosene's own reading saw (another controller): no pad gets it");
+    rest();
+    CHECK(natFrame(RB) == 0 && natFrame(0) == 0, "RB tapped: kept back");
+    guard(true);
+    CHECK(natFrame(0) == RB && natFrame(RB, 1) == RB && natFrame(0) == RB, "handed on; the second pad presses RB meanwhile: it gets its own, and the first keeps its tap");
+    guard(false);
+    CHECK(natFrame(0) == 0 && natFrame(RB, 1) == RB, "the tap is over; the second's stays down while it's held");
+    CHECK(natFrame(0, 1) == 0, "and is let go with it");
+    guard(true);
+    CHECK(natFrame(0) == 0 && natFrame(0, 1) == 0, "neither press comes twice");
+    rest();
+    natFrame(RB), natFrame(0), guard(true), natFrame(0);
+    CHECK(natFrame(RB) == RB, "tapped again while the first tap is handed on");
+    guard(false);
+    CHECK(natFrame(RB) == 0 && natFrame(0) == 0, "that one waits its turn");
+    guard(true);
+    CHECK(natFrame(0) == RB, "and comes as a press of its own");
+    rest();
+    natFrame(RB), natFrame(0), guard(true), natFrame(0), natFrame(RB), natFrame(0);
+    Sleep(80);
+    CHECK(natFrame(0) == 0 && natFrame(0) == RB, "two taps handed on in one go: let go between them");
+    Sleep(80);
+    CHECK(natFrame(0) == 0 && natFrame(0) == 0, "and over by themselves");
+    rest();
+    natFrame(RB), guard(true);
+    CHECK(natFrame(RB) == RB && natFrame(0) == RB, "handed on just before the layer has it let go: still a whole tap");
+    guard(false);
+    CHECK(natFrame(0) == 0, "then let go");
+    rest();
+    natFrame(RB);
+    natPad(0)[0x45C] = 0, natFrame(0), natPad(0)[0x45C] = 1;
+    guard(true);
+    CHECK(natFrame(0) == 0, "the pad went and came back meanwhile: its press is gone");
+    rest();
+    natFrame(RB), guard(true), natFrame(RB), guard(false);
+    CHECK(natFrame(RB) == RB, "held and once the game's: it stays the game's until it's let go");
+    pads::keepFromGame(), pads::keepCameraPad(true), guard(false);
+    CHECK(natFrame(RB) == 0, "but a camera mode still takes it");
+    pads::guardPad(0, 0, 0);
+    Sleep(80);
+    pads::tick(), pads::tick();
+    Sleep(450);
+    natFrame(0);
     pads::keepCameraPad(true);
     pads::shutdown();
     CHECK(natFrame(All) == All && natSticks(0.5f, -0.5f, 0.25f, -0.25f), "Kerosene goes away: all of it is the game's at once");
@@ -292,16 +344,27 @@ static int nativePads() {
         printf("-- the pad objects made late, %s GameInput\n", gameInput ? "with" : "without");
         another();
         b = natImage(gameInput);
-        void* const table = b + kTable;
+        void* table = b + kTable;
         memset(b + pads::kNatPad, 0, 8);
         pads::tick();
         CHECK(!pads::g_native && !pads::g_nativeLooked && pads::g_giUnreachable == !gameInput && pads::g_giKeyTables == int(gameInput),
               "no table yet: GameInput is settled (the keyboard's filter is in), the native pads aren't");
         CHECK(pads::g_stubs.empty() && pads::g_addStubs.empty() && !pads::g_hid && !pads::g_hidDone && pads::g_hidTries == 0, "and no other pad filter goes in meanwhile, so none has to be taken over");
-        pads::keepFromGame();  // the menu's last frame
-        memcpy(b + pads::kNatPad, &table, 8);
-        pads::g_giNext = 0;
-        pads::tick();
+        for (const bool camera : {true, false}) {
+            if (camera) pads::keepCameraPad(true);
+            else pads::keepFromGame();  // the menu's last frame
+            memcpy(b + pads::kNatPad, &table, 8);
+            pads::g_giNext = 0;
+            pads::tick();
+            if (!camera) break;
+            CHECK(pads::g_native && natFrame(All) == 0 && natTriggers(0, 0) && natSticks(0, 0, 0, 0), "the table is there while a camera mode has the pad: all of it is kept from the first frame");
+            pads::shutdown();
+            another();
+            b = natImage(gameInput);
+            table = b + kTable;
+            memset(b + pads::kNatPad, 0, 8);
+            pads::tick();
+        }
         CHECK(pads::g_native && pads::g_nativeLooked && pads::g_stubs.size() == 1 && pads::g_stubs[0] == &pads::g_natData->d &&
                   pads::g_addStubs.size() == size_t(gameInput) && pads::g_hidTries == 0, "the table is there: the filter goes in the next frame, and it's the only one");
         CHECK(natFrame(All) == (All & ~Nav), "the menu just closed: its buttons are still kept from the game");
@@ -310,6 +373,32 @@ static int nativePads() {
         CHECK(natFrame(RB | Y | X) == X && (!gameInput || padNow() == (0x800u | 0x20 | 0x10)), "RB + Y held: the game gets neither, and GameInput is left alone");
         pads::shutdown();
     }
+
+    // An earlier copy's GameInput filter, still on when this copy filters the native pads.
+    for (const bool drive : {true, false}) {
+        another();
+        pads::g_driveEnabled = drive;
+        void* const layers = g_readingVtbl[22];
+        natImage(true);
+        void* code = nullptr;
+        pads::StubData* const left = pads::makeStub(layers, &code);
+        g_readingVtbl[22] = code;
+        left->keep = 0, left->until = left->zeroUntil = left->zeroRUntil = GetTickCount64() + 400;
+        g_layerButtons = 0x800;
+        CHECK(padNow() == 0, "an earlier copy's GameInput filter keeps the whole pad");
+        pads::tick();
+        CHECK(pads::g_native && g_readingVtbl[22] == code && padNow() == 0x800, "the native filter is in: that one lets go at once");
+        pads::keepFromGame();
+        pads::keepCameraPad(true);
+        CHECK(padNow() == 0x800, "and isn't turned on again");
+        pads::shutdown();
+        another();
+        natImage(true);
+        pads::tick();
+        CHECK(pads::g_native && (g_readingVtbl[22] != layers) == drive, "none there: one is put in only for the throttle and brake");
+        pads::shutdown();
+    }
+    pads::g_driveEnabled = true;
 
     // Such a layer that has GameInput for mods, whether or not what comes out of it goes to the game.
     another();
@@ -548,6 +637,17 @@ static void darnerTests() {
     pads::keepFromGame();
     pads::shutdown();
     CHECK(later(a, ds, 78) == ds, "shutdown: every button at once");
+    // The next copy filters the native pads: this filter lets go at once, and the menu no longer turns it on.
+    pads::keepFromGame();
+    CHECK(later(a, ds, 78) == cut, "(it's on)");
+    pads::g_hid = nullptr, pads::g_hidDone = false, pads::g_hidNext = 0;
+    pads::g_native = true;
+    pads::hidTick();
+    CHECK(!pads::g_hid && later(a, ds, 78) == ds, "the next copy filters the native pads: every button at once");
+    pads::keepFromGame();
+    pads::hidTick();
+    CHECK(!pads::g_hid && later(a, ds, 78) == ds, "and its menu doesn't turn this one on again");
+    pads::g_native = false, pads::g_hid = before;
     pads::g_giUnreachable = wasUnreachable, g_darner = false;
 }
 
