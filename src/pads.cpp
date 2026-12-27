@@ -1248,6 +1248,7 @@ bool nativeInstall() {
         n->d.orig = cur;
         n->d.now = tickCount64();
         n->d.keep = ~kGiNav;
+        n->d.until = g_lastKeep + 400;  // the menu closed just now: keepFromGame's, as if this had been there
         n->d.gkeep = ~0u;
         n->d.magic = kMagic;
         std::memcpy(n->bits, kNatBits, sizeof(kNatBits));
@@ -2663,7 +2664,7 @@ bool g_layerButtonsFault = false;
 bool layerButtons(uint32_t* xinput) {
     *xinput = 0;
     if (g_native) {  // the native pads: as the layer last wrote them, before the filter. Never GameInput's: that can be another pad
-        if (!g_padInput || !g_filterEnabled || GetTickCount64() - g_natData->seenAt > kNatStaleMs) return false;
+        if (!g_padInput || !g_filterEnabled || g_natData->seenAt + kNatStaleMs < GetTickCount64()) return false;
         *xinput = xinputBits(uint32_t(g_natData->seen));
         return true;
     }
