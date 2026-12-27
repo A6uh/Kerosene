@@ -1199,6 +1199,7 @@ static_assert(sizeof(StubData) == 88 && offsetof(NatData, seenAt) == 88 && offse
 NatData* g_natData = nullptr;                // the stub's, never freed
 bool g_nativeLooked = false;                 // settled: such a layer's pads are filtered, or can't be, or it isn't one
 ULONGLONG g_nativeNext = 0;                  // when to look again until then
+bool g_nativeWait = false;                   // such a layer, but the game hasn't made its pad objects yet: no other pad filter goes in
 bool g_native = false;                       // the filter is in
 
 // Has the layer put its own function in the place of the game's pad update? Only then is anything here changed.
@@ -1225,11 +1226,14 @@ NatData* nativeStubAt(void* code) {
 bool nativeInstall() {
     auto* base = static_cast<BYTE*>(getGameBase());
     if (!base) return false;
-    if (!nativeLayer(base)) return g_giInput || g_giUnreachable;  // not one, once the layer is known to be done
+    // Not one, once the layer is known to be done: the filters for the other layers can be in from then on.
+    if (!g_nativeWait && (g_giInput || g_giUnreachable)) return true;
+    g_nativeWait = false;
+    if (!nativeLayer(base)) return false;
     void** table = readable(base + kNatPad, sizeof(void*)) ? *reinterpret_cast<void***>(base + kNatPad) : nullptr;
     void** slot = table && readable(table + kNatSlot, sizeof(void*)) ? table + kNatSlot : nullptr;
     void* const cur = slot ? *slot : nullptr;
-    if (!cur) return false;  // the game hasn't made its pad objects yet
+    if (!cur) return g_nativeWait = true, false;  // no pad reaches the game before it has made them
     NatData* n = nativeStubAt(cur);
     if (n) {
         util::log("pads: this layer hands the game its pads itself: the filter an earlier copy of Kerosene put there goes on");
@@ -1249,7 +1253,7 @@ bool nativeInstall() {
         std::memcpy(n->bits, kNatBits, sizeof(kNatBits));
         void* code = n->d.now ? makeCode(kNatCode, sizeof(kNatCode), &kNatImm, 1, n) : nullptr;
         if (!code || !writeSlot(slot, code, cur)) {
-            if (code && *slot != cur) return nativeInstall();  // another copy was first: its filter goes on
+            if (code && *slot != cur) return g_nativeWait = true, nativeInstall();  // another copy was first: its filter goes on
             util::log("pads: this layer hands the game its pads itself, and its pad update couldn't be filtered: pad combos "
                       "reach the game too");
             return true;
@@ -1260,25 +1264,14 @@ bool nativeInstall() {
     }
     g_natData = n;
     g_native = true;
-    // It can go in after GameInput's pad stub, which had the whole filter until now: that one only adds the throttle and
-    // brake from here on, so the pad isn't filtered twice. What it still keeps (the press that closed the menu) goes on here.
-    for (StubData* d : g_stubs) {
-        if (d->until > n->d.until) n->d.keep = uint32_t(d->keep), n->d.until = ULONGLONG(d->until);
-        if (d->zeroUntil > n->d.zeroUntil) n->d.zeroUntil = ULONGLONG(d->zeroUntil);
-        if (d->zeroRUntil > n->d.zeroRUntil) n->d.zeroRUntil = ULONGLONG(d->zeroRUntil);
-        d->until = d->zeroUntil = d->zeroRUntil = d->gUntil = d->orUntil = 0;
-        d->gkeep = ~0u;
-        useGiStub(d);
-    }
-    g_stubs.clear();
     useStub(&n->d);
     return true;
 }
-// Script thread, every frame: looked for every 3 s until it's settled, whatever has become of GameInput by then.
+// Script thread, every frame: looked for every 3 s until it's settled, and every frame while only the pad objects are missing.
 void nativeTick() {
     if (g_nativeLooked || !g_filterEnabled || !g_padInput) return;
     const ULONGLONG now = GetTickCount64();
-    if (now < g_nativeNext) return;
+    if (now < g_nativeNext && !g_nativeWait) return;
     g_nativeNext = now + 3000;
     g_nativeLooked = nativeInstall();
 }
@@ -1296,7 +1289,7 @@ void giInstall() {
         if (r == 3) return;  // the game isn't there yet
         if (r != 0) {
             g_giUnreachable = true;
-            if (g_native) {
+            if (g_native || g_nativeWait) {
                 util::log("pads: no GameInput in the game (%s): not needed for the pad here",
                           r == 1 ? "no gameinput.dll import" : r == 2 ? "GameInputCreate failed" : "a fault");
                 return;
@@ -1322,7 +1315,7 @@ void giInstall() {
     // layer builds its stand-in pad from the keyboard with no pad there). One stub does both.
     // With the native filter in, that one keeps the pad from the game (one is enough, and it's the last before the game):
     // the stub here only adds the throttle and brake then, where the layer hands the game what GameInput gives.
-    if (!g_giPadDone && (g_native ? g_driveEnabled : ((g_filterEnabled && g_padSeen) || g_driveEnabled))) {
+    if (!g_giPadDone && !g_nativeWait && (g_native ? g_driveEnabled : ((g_filterEnabled && g_padSeen) || g_driveEnabled))) {
         const int r = giHookGuarded(kKindGamepad);
         if (r != 0) {
             g_giPadDone = true;
@@ -1801,7 +1794,7 @@ int hidPatchGuarded(char* who, size_t cap) { return hidPatchLayer(who, cap); }
 // Script thread, every frame: puts the stubs in once it's known they're needed, and keeps the rules to the pads there.
 void hidTick() {
     if (!g_giUnreachable || !g_filterEnabled || !g_padInput || !ui::underDarner()) return;
-    if (g_native) return;  // the game's own pad objects are filtered: every pad, the combos too
+    if (g_native || g_nativeWait) return;  // the game's own pad objects are filtered (or will be): every pad, the combos too
     const ULONGLONG now = GetTickCount64();
     if (!g_hidDone && now >= g_hidNext) {
         g_hidNext = now + 3000;
@@ -2669,12 +2662,10 @@ bool guardPad(uint32_t hide, uint32_t pass, uint32_t passMs) {
 bool g_layerButtonsFault = false;
 bool layerButtons(uint32_t* xinput) {
     *xinput = 0;
-    if (g_native) {  // the native pads: as the layer last wrote them, before the filter
-        if (!g_padInput || !g_filterEnabled) return false;
-        if (GetTickCount64() - g_natData->seenAt <= kNatStaleMs) {
-            *xinput = xinputBits(uint32_t(g_natData->seen));
-            return true;
-        }
+    if (g_native) {  // the native pads: as the layer last wrote them, before the filter. Never GameInput's: that can be another pad
+        if (!g_padInput || !g_filterEnabled || GetTickCount64() - g_natData->seenAt > kNatStaleMs) return false;
+        *xinput = xinputBits(uint32_t(g_natData->seen));
+        return true;
     }
     if (g_layerButtonsFault || !g_padInput || !g_filterEnabled || !g_giInput || g_stubs.empty()) return false;
     uint32_t gi = 0;

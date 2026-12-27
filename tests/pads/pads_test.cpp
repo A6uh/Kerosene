@@ -174,7 +174,7 @@ static int nativePads() {
                       Down = 1u << 14, Left = 1u << 15, All = 0xFFFC, Nav = Up | Down | Left | Right | A | B };
     // Another copy of Kerosene (a hot reload, or one that takes over), or a fresh start.
     const auto another = [] {
-        pads::g_native = pads::g_nativeLooked = pads::g_giUnreachable = false;
+        pads::g_native = pads::g_nativeLooked = pads::g_nativeWait = pads::g_giUnreachable = false;
         pads::g_natData = nullptr, pads::g_giNext = 0, pads::g_camKeepAt = 0, pads::g_nativeNext = 0;
         pads::g_giInput = nullptr, pads::g_giPadDone = pads::g_giKeysDone = false, pads::g_giKeyTables = 0;
         pads::g_stubs.clear(), pads::g_addStubs.clear();
@@ -293,18 +293,17 @@ static int nativePads() {
         b = natImage(gameInput);
         void* const table = b + kTable;
         memset(b + pads::kNatPad, 0, 8);
+        pads::g_hidTries = 0;
         pads::tick();
-        CHECK(!pads::g_native && !pads::g_nativeLooked && pads::g_giUnreachable == !gameInput && pads::g_stubs.size() == size_t(gameInput),
-              "no table yet: GameInput is settled, the native pads aren't");
+        CHECK(!pads::g_native && !pads::g_nativeLooked && pads::g_giUnreachable == !gameInput && pads::g_giKeyTables == int(gameInput),
+              "no table yet: GameInput is settled (the keyboard's filter is in), the native pads aren't");
+        pads::keepFromGame();
+        CHECK(pads::g_stubs.empty() && pads::g_addStubs.empty() && pads::g_hidTries == 0, "and no other pad filter goes in meanwhile, so none has to be taken over");
         memcpy(b + pads::kNatPad, &table, 8);
-        pads::tick();
-        CHECK(!pads::g_native, "not looked at again at once");
-        pads::keepFromGame();  // the menu's last frame
-        pads::g_nativeNext = 0;
+        pads::g_giNext = 0;
         pads::tick();
         CHECK(pads::g_native && pads::g_nativeLooked && pads::g_stubs.size() == 1 && pads::g_stubs[0] == &pads::g_natData->d &&
-                  pads::g_addStubs.size() == size_t(gameInput), "the table is there: the filter goes in, and it's the only one");
-        CHECK(natFrame(All) == (gameInput ? All & ~Nav : All), "what GameInput's filter still kept from the game (the menu just closed) is kept on");
+                  pads::g_addStubs.size() == size_t(gameInput) && pads::g_hidTries == 0, "the table is there: the filter goes in the next frame, and it's the only one");
         pads::guardPad(0x8200, 0, 0);
         g_layerButtons = 0x800 | 0x20 | 0x10;
         CHECK(natFrame(RB | Y | X) == X && (!gameInput || padNow() == (0x800u | 0x20 | 0x10)), "RB + Y held: the game gets neither, and GameInput is left alone");
@@ -322,6 +321,12 @@ static int nativePads() {
     pads::guardPad(0x8200, 0, 0);
     g_layerButtons = 0;  // GameInput doesn't have the pad the game gets
     CHECK(natFrame(RB | Y | X) == X && pads::layerButtons(&got) && got == (0x8200u | 0x4000), "RB + Y held, the game's pad not from GameInput: it gets neither, and they are still known");
+    natPad(0)[0x45C] = 0;  // the game has no pad, GameInput (for mods only) has one
+    g_layerButtons = 0x800;
+    Sleep(600);
+    natFrame(0);
+    CHECK(!pads::layerButtons(&got) && got == 0, "a pad only GameInput has is not taken for the game's");
+    natPad(0)[0x45C] = 1;
     g_layerButtons = 0x800 | 0x20 | 0x10;  // the game's pad from GameInput: RB, Y, X
     pads::keepCameraPad(true);
     CHECK(padNow() == (0x800u | 0x20 | 0x10), "nothing is kept in GameInput: the pad isn't filtered twice");
