@@ -65,11 +65,22 @@ LDFLAGS  := /nologo /dll /machine:x64 /Brepro \
             /libpath:"$(CRT_LIB)" /libpath:"$(UCRT_LIB)" /libpath:"$(UM_LIB)" /libpath:"$(VHLIBDIR)" \
             ViceHook.lib user32.lib gdi32.lib $(EXTRA_LDFLAGS)
 
+# Drivetrain & Sound's game callbacks (src/drivetrain/vehicle_audio.cpp) use SafetyHook, which needs C++23. The rest of
+# Kerosene stays C++17. With older MSVC headers (no <expected>), or AUDIO=0, it's built without them.
+AUDIO ?= $(if $(wildcard $(CRT_INC)/expected),1,0)
+SH := $(OUT)/safetyhook
+SH_ZIP ?= build/safetyhook-amalgamated-zydis.zip
+ifeq ($(AUDIO),1)
+  AUDIO_OBJS := $(OUT)/obj/vehicle_audio.obj $(OUT)/obj/safetyhook.obj $(OUT)/obj/Zydis.obj
+else
+  CXXFLAGS += /DKEROSENE_NO_VEHICLE_AUDIO
+endif
+
 SRCS := $(sort $(wildcard src/*.cpp))
-OBJS := $(patsubst src/%.cpp,$(OUT)/obj/%.obj,$(SRCS))
+OBJS := $(patsubst src/%.cpp,$(OUT)/obj/%.obj,$(SRCS)) $(AUDIO_OBJS)
 DEPS := $(OBJS:.obj=.d)
 # A lab build and a release build never share objects (KEROSENE_LAB changes them).
-STAMP := $(OUT)/obj/.flags-$(if $(LAB_FLAG),lab,release)
+STAMP := $(OUT)/obj/.flags-$(if $(LAB_FLAG),lab,release)-audio$(AUDIO)
 
 .PHONY: all clean check tools
 .DELETE_ON_ERROR:
@@ -81,6 +92,9 @@ all: $(ASI)
 	@echo "next to ViceHook.dll (under Wine or Proton too). release.bat (Windows) makes the release zips."
 
 tools:
+ifneq ($(AUDIO),1)
+	@echo "Building without Drivetrain & Sound's vehicle audio: it needs newer MSVC headers (with <expected>)."
+endif
 	@test -n "$(CLANG_CL)" || { echo "clang-cl not found: install clang (LLVM 17 or newer), or set CLANG_CL."; exit 1; }
 	@test -n "$(LLD_LINK)" || { echo "lld-link not found: install lld, or set LLD_LINK."; exit 1; }
 	@test -n "$(LLVM_RC)" || { echo "llvm-rc not found: install llvm, or set LLVM_RC."; exit 1; }
@@ -100,6 +114,20 @@ $(STAMP): | $(OUT)/obj
 $(OUT)/obj/%.obj: src/%.cpp $(STAMP) | $(OUT)/obj
 	@echo "  $<"
 	@"$(CLANG_CL)" $(CXXFLAGS) /clang:-MMD /clang:-MF$(OUT)/obj/$*.d /clang:-MT$@ /c "$<" /Fo"$@"
+
+# The same pinned, hash-checked SafetyHook release as build.bat's. Put the zip in build/ to build offline.
+$(SH)/.ready: tools/get_safetyhook.py tools/get_safetyhook.cmd $(wildcard $(SH_ZIP)) | $(OUT)/obj
+	@python3 "$<" "$(SH_ZIP)" "$(SH)"
+	@touch "$@"
+
+$(OUT)/obj/vehicle_audio.obj: src/drivetrain/vehicle_audio.cpp $(SH)/.ready $(STAMP)
+	@"$(CLANG_CL)" $(subst /std:c++17,/std:c++latest,$(CXXFLAGS)) /I"$(SH)" /clang:-MMD /clang:-MF$(OUT)/obj/vehicle_audio.d /clang:-MT$@ /c "$<" /Fo"$@"
+
+$(OUT)/obj/safetyhook.obj: $(SH)/.ready $(STAMP)
+	@"$(CLANG_CL)" $(subst /std:c++17,/std:c++latest,$(CXXFLAGS)) /I"$(SH)" /c "$(SH)/safetyhook.cpp" /Fo"$@"
+
+$(OUT)/obj/Zydis.obj: $(SH)/.ready $(STAMP)
+	@"$(CLANG_CL)" $(filter-out /std:c++17 /EHsc /W3,$(CXXFLAGS)) /TC /w /I"$(SH)" /c "$(SH)/Zydis.c" /Fo"$@"
 
 $(OUT)/ViceHook.lib: $(VICEHOOK_SDK)/ViceHook.def | $(OUT)/obj
 	@test -n "$(LLVM_LIB)" || { echo "llvm-lib not found: install llvm, or set LLVM_LIB."; exit 1; }
