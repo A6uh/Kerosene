@@ -74,7 +74,9 @@ static uint32_t WINAPI fKeyState(void*, uint32_t count, GiKey* out) {
 }
 static void* g_kbVtbl[25];
 static void* g_kbReading[1] = {g_kbVtbl};
+static void (*g_onPadRead)() = nullptr;  // each time Kerosene asks for the gamepad reading
 static HRESULT WINAPI fCurrent(void*, uint32_t kind, void*, void** out) {
+    if (kind == 0x40000 && g_onPadRead) g_onPadRead();
     *out = kind == 0x40000 ? (void*)g_reading : kind == 0x10 ? (void*)g_kbReading : nullptr;
     return *out ? S_OK : E_FAIL;
 }
@@ -309,6 +311,43 @@ static int nativePads() {
     Sleep(80);
     pads::tick(), pads::tick();
     Sleep(450);
+
+    printf("-- a combo's presses are used up\n");
+    const auto combo = [] { pads::guardPad(0x8200, 0, 0, 0x8200); };  // ui.cpp: RB + Y turned out to be the combo
+    rest();
+    natFrame(RB | Y), combo();
+    CHECK(natFrame(RB | Y) == 0, "RB + Y, the combo: the game gets neither");
+    guard(false), natFrame(0), natFrame(RB, 1), natFrame(0, 1), guard(true);
+    CHECK(natFrame(0) == 0 && natFrame(0, 1) == RB, "RB tapped on the second pad right after: only the second gets it");
+    rest();
+    natFrame(RB, 1), natFrame(0, 1), natFrame(RB | Y), combo(), natFrame(RB | Y), natFrame(0, 1), guard(false), natFrame(0), guard(true);
+    CHECK(natFrame(0) == 0 && natFrame(0, 1) == RB, "a tap that waited on the second pad since before the combo is still its own");
+    rest();
+    natFrame(RB | Y), natFrame(RB, 1), combo(), natFrame(RB | Y), natFrame(RB, 1), guard(false), natFrame(0), natFrame(0, 1), guard(true);
+    CHECK(natFrame(0) == 0 && natFrame(0, 1) == RB, "and so is RB held there during it: the combo was the first pad's");
+    rest();
+    natFrame(RB), natFrame(Y, 1), combo(), natFrame(RB), natFrame(Y, 1), guard(false), natFrame(0), natFrame(0, 1), guard(true);
+    CHECK(natFrame(0) == 0 && natFrame(0, 1) == 0, "a combo pressed across two pads is used up on both");
+    rest();
+    natFrame(RB | Y), combo(), natFrame(RB | Y), guard(true);
+    CHECK(natFrame(RB | Y) == 0, "still held when the other pad's RB is handed on: not let through either");
+    guard(false), natFrame(0), natFrame(RB), natFrame(0), guard(true);
+    CHECK(natFrame(0) == RB, "let go and tapped again: a press of its own");
+    rest();
+    natFrame(RB), guard(true), natFrame(RB), guard(false);
+    CHECK(natFrame(RB) == RB, "RB held, and the game's");
+    pads::shutdown();
+    another();
+    pads::tick();
+    combo();
+    CHECK(pads::g_native && natFrame(RB | Y) == 0, "the next copy finds RB + Y held and takes it for the combo: kept, whatever the one before let through");
+    guard(false);
+    CHECK(natFrame(RB | Y) == 0, "for as long as it's held");
+    rest();
+    pads::guardPad(0, 0, 0);
+    Sleep(80);
+    pads::tick(), pads::tick();
+    Sleep(450);
     natFrame(0);
     pads::keepCameraPad(true);
     pads::shutdown();
@@ -386,6 +425,13 @@ static int nativePads() {
         left->keep = 0, left->until = left->zeroUntil = left->zeroRUntil = GetTickCount64() + 400;
         g_layerButtons = 0x800;
         CHECK(padNow() == 0, "an earlier copy's GameInput filter keeps the whole pad");
+        static void* before;
+        static int order;  // 1: that filter was reached while the game's own update was still in the table
+        before = natSlot(), order = 0;
+        g_onPadRead = [] { if (!order) order = natSlot() == before ? 1 : 2; };
+        CHECK(pads::nativeInstall() && pads::g_native && padNow() == 0x800 && order == 1, "it lets go before the native filter goes in");
+        g_onPadRead = nullptr;
+        pads::g_nativeLooked = true;
         pads::tick();
         CHECK(pads::g_native && g_readingVtbl[22] == code && padNow() == 0x800, "the native filter is in: that one lets go at once");
         pads::keepFromGame();

@@ -17,7 +17,7 @@ typedef struct {
     u32 passed;    // +24  and of those, the ones the combo guard handed on: the game's until they're let go
     u32 owed;      // +28  let go, and the game never got the press: it can still be handed on
     u32 late;      // +32  such presses, being handed on now
-    u32 unused;
+    u32 used;      // +36  down as part of a combo: never the game's, until they're let go
     u64 from[16];  // +40  when each was pressed
     u64 letGo[16]; // +168 when each was let go
     u64 over[16];  // +296 when the one being handed on is over
@@ -40,6 +40,7 @@ typedef struct {
     u8* volatile active;    // +96  the pad object any button was last down on
     volatile u32 seen;      // +104 its buttons, before the filter (GameInput's bits)
     u32 bits[16];           // +108 the game's button numbers as GameInput's bits
+    volatile u32 combo;     // +172 the buttons down as a combo right now, as Kerosene has it (while gUntil)
     Pad pads[4];            // +176 the game has four
 } Nat;
 
@@ -55,6 +56,7 @@ typedef struct {
 // of them as one, so it can't say whose a press was.) Not one from longer ago than this, nor from before the pad went.
 #define kOwedMs 300
 #define kTapMs 60  // a tap handed on is as long as it was, and this at least
+#define PAIR(b) ((b) & ((b) - 1))  // more than one button
 
 // A button Kerosene doesn't know, or one that isn't changed: as the layer has it.
 void natUpdate(u8* pad) {
@@ -62,7 +64,7 @@ void natUpdate(u8* pad) {
     Nat* d = at;
     Pad* p = d->pads;
     u64 now;
-    u32 was, is, raw = 0, keep = ~0u, guard = ~0u, add = 0, ended, on, n;
+    u32 was, is, raw = 0, keep = ~0u, guard = ~0u, add = 0, combo = 0, ended, on, n;
     d->orig(pad);
     for (n = 0; n < 3 && p->pad != pad && p->pad; ++n) ++p;
     if (THERE(pad) != 1) {
@@ -70,7 +72,7 @@ void natUpdate(u8* pad) {
         return;
     }
     now = d->now();
-    if (p->pad != pad || now - p->at > kOwedMs) p->pad = pad, p->was = p->given = p->passed = p->owed = p->late = 0;
+    if (p->pad != pad || now - p->at > kOwedMs) p->pad = pad, p->was = p->given = p->passed = p->owed = p->late = p->used = 0;
     p->at = now;
     was = is = BUTTONS(pad);
     for (n = 2; n < 16; ++n)
@@ -80,8 +82,17 @@ void natUpdate(u8* pad) {
     if (now < d->until) keep = d->keep;
     if (now < d->gUntil) {
         guard = d->gkeep;
+        combo = (raw | p->was) & d->combo;
         if (now < d->orUntil) add = d->orBits;
     }
+    // Only one of the combo's buttons here, and another pad object has them together: this one is a press of its own.
+    for (n = 0; n < 4 && !PAIR(combo); ++n) {
+        const Pad* o = &d->pads[n];
+        if (o != p && now - o->at <= kOwedMs && PAIR(o->was & d->combo)) combo = 0;
+    }
+    p->used |= combo;
+    p->passed &= ~combo;  // whoever let it through: that can be the copy of Kerosene before this one
+    add &= ~p->used;
     ended = 0;
     for (n = 2; n < 16; ++n) {
         const u32 bit = d->bits[n];
@@ -92,7 +103,7 @@ void natUpdate(u8* pad) {
         if (p->late & bit && (now >= p->over[n] || !(add & bit))) p->late &= ~bit, ended |= bit;
         if (p->was & ~raw & bit) {  // let go
             p->letGo[n] = now;
-            if (!(p->given & bit)) p->owed |= bit;
+            if (!((p->given | p->used) & bit)) p->owed |= bit;
             else if (add & bit && now < p->from[n] + kTapMs) p->late |= bit, p->over[n] = p->from[n] + kTapMs;
             p->given &= ~bit, p->passed &= ~bit;
         }
@@ -106,6 +117,7 @@ void natUpdate(u8* pad) {
         }
     }
     p->was = raw;
+    p->used &= raw;
     add &= ~p->late & ~ended;  // the end of one press is seen before the next one comes
     p->passed |= raw & add;
     p->given |= raw & ((keep & guard) | p->passed);
