@@ -2886,8 +2886,8 @@ static void keyEvent(DWORD key, BOOL alt, BOOL wasDown, BOOL isUp, const KeptKey
 void onKeyboard(DWORD key, WORD, BYTE, BOOL, BOOL alt, BOOL wasDown, BOOL isUp) {
     if (key < 256 && !isPadKey(int(key)) && pads::handsPresses()) {
         const uint32_t t = uint32_t(GetTickCount());
-        if (isUp) g_keptPairs.hostRelease(int(key), t);
-        else if (!wasDown && !g_keptPairs.hostPress(int(key), t, g_guardPassed[key].load())) return;  // the menu has this press already
+        // The menu has this press already, or this release is of a press before the one it has.
+        if (isUp ? !g_keptPairs.hostRelease(int(key), t) : !wasDown && !g_keptPairs.hostPress(int(key), t, g_guardPassed[key].load())) return;
     }
     keyEvent(key, alt, wasDown, isUp);
 }

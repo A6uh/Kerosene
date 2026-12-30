@@ -139,6 +139,23 @@ int main() {
         p.guardRelease(kDown, 1070);
         check(!p.guardPress(kDown, 1038, 1070), "its copy of the second: not counted again");
     }
+    {  // the host's copy of a tap comes once the key is held again: its release isn't the held one's
+        keptkeys::Pairing p;
+        check(p.guardPress(kDown, 1000, 1045), "a tap: counted");
+        p.guardRelease(kDown, 1045);
+        check(p.guardPress(kDown, 1040, 1045, 0, true), "pressed again and held: counted");
+        check(!p.hostPress(kDown, 1060), "the host's copy of the tap: not counted again");
+        check(!p.hostRelease(kDown, 1070), "and its release: the key is still held");
+        check(!p.hostPress(kDown, 1080), "the host's copy of the held one: not counted again");
+        p.guardRelease(kDown, 1500);
+        check(p.hostRelease(kDown, 1505), "let go: the host's release counts too");
+    }
+    {  // a kept press whose release was lost, then one the window got: the host's release is that one's
+        keptkeys::Pairing p;
+        check(p.guardPress(kDown, 1000, 1005), "a kept press: counted");
+        check(p.hostPress(kDown, 2000, 1), "a later one the window got: the host's, counted");
+        check(p.hostRelease(kDown, 2050), "and let go");
+    }
     {  // more waiting than there is room for: the oldest go, the newest still pair
         keptkeys::Pairing p;
         for (uint32_t i = 0; i < 12; ++i) {

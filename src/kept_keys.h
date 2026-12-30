@@ -43,6 +43,7 @@ class Pairing {
         Open guard, host;
         uint32_t hAt = 0;    // the host's last press
         bool hDown = false;  // and whether it's still held
+        bool gDown = false;  // the guard's last press is still held
     };
     Key k_[256];
 
@@ -53,6 +54,7 @@ public:
     // it once this key was down (the window's release message may be a frame behind the host).
     bool guardPress(int vk, uint32_t pressedAt, uint32_t now, uint8_t passed = 0, bool held = false) {
         Key& k = k_[vk & 0xFF];
+        k.gDown = true;
         k.host.expire(now);
         for (int i = 0; i < k.host.n; ++i) {
             const Press& h = k.host.p[i];
@@ -67,7 +69,11 @@ public:
         k.guard.add({pressedAt, 0, passed, true});
         return true;
     }
-    void guardRelease(int vk, uint32_t now) { k_[vk & 0xFF].guard.release(now); }
+    void guardRelease(int vk, uint32_t now) {
+        Key& k = k_[vk & 0xFF];
+        k.gDown = false;
+        k.guard.release(now);
+    }
     // The host's handler gave a press. false: the guard gave this very press already. passed: that count now.
     // A press the window got since the kept one is the one the host shows here, whichever way it hears
     // its keys (one that reads the keyboard itself and missed the kept tap sees the key as it is now): its own.
@@ -83,14 +89,18 @@ public:
             k.guard.drop(1);
             return false;
         }
+        k.gDown = false;  // the key is the host's now
         k.host.expire(now);
         k.host.add({now, 0, passed, true});
         return true;
     }
-    void hostRelease(int vk, uint32_t now) {
+    // The host's handler gave a release. false: the guard has the key down, so its own release says when that ends: this one
+    // can be of an earlier press.
+    bool hostRelease(int vk, uint32_t now) {
         Key& k = k_[vk & 0xFF];
         k.hDown = false;
         k.host.release(now);
+        return !k.gDown;
     }
     // The host gave a press of the key at `at` or after, still held: a release the guard kept at `at` is an older
     // press's.
