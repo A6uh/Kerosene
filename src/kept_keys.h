@@ -11,11 +11,38 @@ constexpr uint32_t kLate = 250;  // a copy this long after the other's key was l
 constexpr uint32_t kStep = 20;   // the clock's own steps
 
 class Pairing {
+    // A press one side gave, with no copy from the other yet. Several can wait: quick taps, or a copy that comes late.
+    struct Press {
+        uint32_t at = 0, upAt = 0;
+        uint8_t passed = 0;  // the guard's: the presses of the key the window had got when it kept this one
+        bool down = false;
+    };
+    struct Open {
+        static constexpr int kMax = 8;
+        Press p[kMax];
+        int n = 0;
+        void drop(int count) {  // the oldest ones
+            n -= count;
+            for (int i = 0; i < n; ++i) p[i] = p[i + count];
+        }
+        void add(const Press& x) {
+            if (n == kMax) drop(1);
+            p[n++] = x;
+        }
+        void release(uint32_t now) {
+            for (int i = 0; i < n; ++i)
+                if (p[i].down) p[i].down = false, p[i].upAt = now;
+        }
+        void expire(uint32_t now) {
+            int gone = 0;
+            while (gone < n && !p[gone].down && now - p[gone].upAt >= kLate) ++gone;
+            drop(gone);
+        }
+    };
     struct Key {
-        uint32_t gUpAt = 0, hAt = 0, hUpAt = 0;
-        uint8_t gPassed = 0;                // the presses of the key the window had got when the guard kept this one
-        bool gOpen = false, gDown = false;  // a press the guard gave, with no copy from the host yet; its key is down
-        bool hOpen = false, hDown = false;  // the same for the host's
+        Open guard, host;
+        uint32_t hAt = 0;    // the host's last press
+        bool hDown = false;  // and whether it's still held
     };
     Key k_[256];
 
@@ -26,37 +53,44 @@ public:
     // it once this key was down (the window's release message may be a frame behind the host).
     bool guardPress(int vk, uint32_t pressedAt, uint32_t now, uint8_t passed = 0, bool held = false) {
         Key& k = k_[vk & 0xFF];
-        // The host's press is this one if it came no earlier than the key went down, and is still held or just let go.
-        const bool since = int32_t(k.hAt - pressedAt) >= 0;  // the host's press came once this one was down
-        const bool same = k.hOpen && int32_t(k.hAt + kStep - pressedAt) >= 0 &&
-                          (k.hDown || ((!held || since) && now - k.hUpAt < kLate));
-        k.hOpen = false;
-        k.gDown = true;
-        k.gPassed = passed;
-        k.gOpen = !same;
-        return !same;
+        k.host.expire(now);
+        for (int i = 0; i < k.host.n; ++i) {
+            const Press& h = k.host.p[i];
+            // The host's press is this one if it came no earlier than the key went down (but for the clock's step), and is
+            // still held or was let go after that: one over before this key went down is an earlier press.
+            const bool since = int32_t(h.at - pressedAt) >= 0;
+            if (int32_t(h.at + kStep - pressedAt) < 0 || !(h.down || (int32_t(h.upAt - pressedAt) >= 0 && (!held || since)))) continue;
+            k.host.drop(i + 1);  // the ones before it have no copy to come
+            return false;
+        }
+        k.guard.expire(now);
+        k.guard.add({pressedAt, 0, passed, true});
+        return true;
     }
-    void guardRelease(int vk, uint32_t now) {
-        Key& k = k_[vk & 0xFF];
-        k.gDown = false;
-        k.gUpAt = now;
-    }
+    void guardRelease(int vk, uint32_t now) { k_[vk & 0xFF].guard.release(now); }
     // The host's handler gave a press. false: the guard gave this very press already. passed: that count now.
     // A press the window got since the kept one is the one the host shows here, whichever way it hears
     // its keys (one that reads the keyboard itself and missed the kept tap sees the key as it is now): its own.
     bool hostPress(int vk, uint32_t now, uint8_t passed = 0) {
         Key& k = k_[vk & 0xFF];
-        const bool same = k.gOpen && passed == k.gPassed && (k.gDown || now - k.gUpAt < kLate);
-        k.gOpen = false;
-        k.hDown = true;
-        k.hOpen = !same;
         k.hAt = now;
-        return !same;
+        k.hDown = true;
+        k.guard.expire(now);
+        int older = 0;
+        while (older < k.guard.n && k.guard.p[older].passed != passed) ++older;
+        k.guard.drop(older);
+        if (k.guard.n) {
+            k.guard.drop(1);
+            return false;
+        }
+        k.host.expire(now);
+        k.host.add({now, 0, passed, true});
+        return true;
     }
     void hostRelease(int vk, uint32_t now) {
         Key& k = k_[vk & 0xFF];
         k.hDown = false;
-        k.hUpAt = now;
+        k.host.release(now);
     }
     // The host gave a press of the key at `at` or after, still held: a release the guard kept at `at` is an older
     // press's.

@@ -2936,10 +2936,16 @@ void tick() {
     driveAssist();
 }
 
-// VISE's plugins hear their keys from the same window messages: without this the menu would lose the kept ones (found by
-// DarthPotato on Anachronic, #558). ViceHook asks Windows.
+// VISE's own ViceHook.dll runs Kerosene: its plugins hear their keys from the same window messages, so without this the menu
+// would lose the kept ones (found by DarthPotato on Anachronic, #558). ViceHook asks Windows for the keys and keeps the ones typed
+// into its console, with VISE beside it too: nothing to hand over there.
 bool handsPresses() {
-    static const bool vise = GetModuleHandleW(L"vise_core.dll") != nullptr;
+    static const bool vise = [] {
+        HMODULE host = nullptr;  // the ViceHook.dll this copy of Kerosene is linked to: both can be there
+        return GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                  reinterpret_cast<LPCWSTR>(&getGameBase), &host) &&
+               GetProcAddress(host, "vise_compat_vicehook_init") != nullptr;
+    }();
     return vise;
 }
 // A native build: the game is the process's own program, not an image a layer mapped.

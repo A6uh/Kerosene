@@ -111,6 +111,44 @@ int main() {
         p.hostRelease(kDown, 160);
         check(!p.guardPress(kDown, 100, 160, 0, true), "the guard's copy, its release still to come: the host's began after it, not counted again");
     }
+    {  // the same with the kept one a tap that's over too: still two presses
+        keptkeys::Pairing p;
+        check(p.hostPress(kF5, 1060, 1), "the key that opens the menu, shown late by the host: counted");
+        p.hostRelease(kF5, 1060);
+        check(p.guardPress(kF5, 1070, 1120, 1, false), "tapped again and kept, let go already: another press, counted");
+    }
+    {  // two quick taps from the guard before the host's copies
+        keptkeys::Pairing p;
+        check(p.guardPress(kDown, 1000, 1050), "the first tap: counted");
+        p.guardRelease(kDown, 1050);
+        check(p.guardPress(kDown, 1030, 1050), "the second: counted");
+        p.guardRelease(kDown, 1050);
+        check(!p.hostPress(kDown, 1060), "the host's copy of the first: not counted again");
+        p.hostRelease(kDown, 1065);
+        check(!p.hostPress(kDown, 1070), "its copy of the second: not counted again");
+        p.hostRelease(kDown, 1075);
+        check(p.guardPress(kDown, 1400, 1405), "a third: counted");
+    }
+    {  // two quick taps from the host before the guard's copies
+        keptkeys::Pairing p;
+        check(p.hostPress(kDown, 1000), "the host's first tap: counted");
+        p.hostRelease(kDown, 1020);
+        check(p.hostPress(kDown, 1040), "its second: counted");
+        p.hostRelease(kDown, 1060);
+        check(!p.guardPress(kDown, 998, 1070), "the guard's copy of the first: not counted again");
+        p.guardRelease(kDown, 1070);
+        check(!p.guardPress(kDown, 1038, 1070), "its copy of the second: not counted again");
+    }
+    {  // more waiting than there is room for: the oldest go, the newest still pair
+        keptkeys::Pairing p;
+        for (uint32_t i = 0; i < 12; ++i) {
+            p.guardPress(kDown, 1000 + i * 10, 1200);
+            p.guardRelease(kDown, 1200);
+        }
+        int again = 0;
+        for (int i = 0; i < 8; ++i) again += p.hostPress(kDown, 1210) ? 1 : 0, p.hostRelease(kDown, 1210);
+        check(!again, "eight copies of twelve taps: none counted again");
+    }
     printf("%d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }
