@@ -14,6 +14,7 @@
 #include "kerosene.h"
 #include "tap_rescue.h"
 #include "menu_press.h"
+#include "kept_keys.h"
 #include "window_chain.h"
 #include "dpad_axis.h"
 #include "menu_stack.h"
@@ -1827,6 +1828,17 @@ taps::Rescue g_rescue;                    // script thread: the presses ViceHook
 std::atomic<bool> g_rescueKey[256];       // the keys taps are kept for (set on the script thread)
 std::mutex g_tapMx;                       // the finished taps, from the window's thread and the pad thread
 std::vector<taps::Tap> g_tapQueue;
+// With VISE (pads::handsPresses): the presses guardProc kept from the window, for the menu. VISE never shows it them, ViceHook
+// beside it does: counted once (kept_keys.h). at: the message's time. mods: held then. passed: g_guardPassed then.
+struct KeptKey { uint8_t vk; bool up; uint8_t mods, passed; uint32_t at; };
+std::vector<KeptKey> g_keptQueue;         // under g_tapMx
+keptkeys::Pairing g_keptPairs;            // script thread
+std::atomic<uint8_t> g_guardPassed[256];  // each key's presses guardProc let through to the window, counted
+void noteKeptKey(int vk, bool up, uint32_t at, int mods = 0) {  // the window's thread
+    std::lock_guard<std::mutex> lk(g_tapMx);
+    if (up || g_keptQueue.size() < 256)  // a release always gets through, or its key would read as held
+        g_keptQueue.push_back({uint8_t(vk), up, uint8_t(mods), g_guardPassed[vk & 0xFF].load(), at});
+}
 taps::Edges g_msgEdges;                   // the window's key messages (under g_tapMx)
 std::atomic<bool> g_legacyKeys{false};    // the window gets WM_KEYDOWN (else its raw input is read for keys)
 std::atomic<bool> g_consoleMaybe{false};  // ViceHook's console key pressed: no keys reach plugins until it's closed
@@ -1870,7 +1882,7 @@ bool tapRescueOn() {
     return s_on == 1;
 }
 // A key message or raw key, on the window's thread: the taps of the menu's keys are queued.
-void noteWindowKey(int vk, bool down, uint32_t t) {
+void noteWindowKey(int vk, bool down, uint32_t t, bool handed = false) {  // handed: the menu gets this press anyway (noteKeptKey)
     if (vk <= 0 || vk >= 256) return;
     if (down && vk == g_consoleKey.load(std::memory_order_relaxed)) {
         std::lock_guard<std::mutex> lk(g_tapMx);
@@ -1879,7 +1891,7 @@ void noteWindowKey(int vk, bool down, uint32_t t) {
     std::lock_guard<std::mutex> lk(g_tapMx);
     if (down) { g_msgEdges.down(vk, t); return; }
     taps::Tap tap;
-    if (g_msgEdges.up(vk, t, &tap) && g_rescueKey[vk].load(std::memory_order_relaxed) && g_tapQueue.size() < 256)
+    if (g_msgEdges.up(vk, t, &tap) && !handed && g_rescueKey[vk].load(std::memory_order_relaxed) && g_tapQueue.size() < 256)
         g_tapQueue.push_back(tap);
 }
 void forgetWindowKeys() {  // the window lost the keyboard: its releases won't come
@@ -2862,12 +2874,54 @@ static void noteTyped(int vk, BOOL alt) {
     std::lock_guard<std::mutex> lock(g_typedMx);
     if (g_typedBuf.size() + size_t(n) <= 1024) g_typedBuf.append(buf, size_t(n));  // nobody took it: a cap, not a backlog
 }
+static void keyEvent(DWORD key, BOOL alt, BOOL wasDown, BOOL isUp, const KeptKey* kept = nullptr);
+static bool g_hostGivesKept = false;  // the host's handler gave a press guardProc kept, once at least (ViceHook beside VISE)
 void onKeyboard(DWORD key, WORD, BYTE, BOOL, BOOL alt, BOOL wasDown, BOOL isUp) {
+    if (key < 256 && !isPadKey(int(key)) && pads::handsPresses()) {
+        const uint32_t t = uint32_t(GetTickCount());
+        if (isUp) g_keptPairs.hostRelease(int(key), t);
+        else if (!wasDown && !g_keptPairs.hostPress(int(key), t, g_guardPassed[key].load())) {
+            g_hostGivesKept = true;  // the menu has this press already
+            return;
+        }
+    }
+    keyEvent(key, alt, wasDown, isUp);
+}
+// Each frame, before the keys are read: the presses and releases guardProc kept (noteKeptKey). After #558.
+static void keptKeysTick() {
+    std::vector<KeptKey> got;
+    {
+        std::lock_guard<std::mutex> lk(g_tapMx);
+        got.swap(g_keptQueue);
+    }
+    for (size_t i = 0; i < got.size(); ++i) {
+        const KeptKey& k = got[i];
+        const uint32_t now = uint32_t(GetTickCount());
+        if (k.up) {
+            g_keptPairs.guardRelease(k.vk, now);
+            // Not where the host gave the key's next press before this release got here: that one is held.
+            if (!g_keptPairs.hostPressedSince(k.vk, k.at)) keyEvent(k.vk, FALSE, TRUE, TRUE);
+            continue;
+        }
+        if (g_hostGivesKept && g_consoleMaybe.load()) continue;  // typed into ViceHook's console
+        bool held = true;  // no release of it kept yet
+        for (size_t j = i + 1; j < got.size() && held; ++j) held = got[j].vk != k.vk || !got[j].up;
+        if (!g_keptPairs.guardPress(k.vk, k.at, now, k.passed, held)) {  // the host's handler gave it
+            g_hostGivesKept = true;
+            continue;
+        }
+        static bool s_said = false;
+        if (!s_said) util::log("input: a key press kept from the game's window was given to the menu by Kerosene");
+        s_said = true;
+        keyEvent(k.vk, FALSE, FALSE, FALSE, &k);
+    }
+}
+static void keyEvent(DWORD key, BOOL alt, BOOL wasDown, BOOL isUp, const KeptKey* kept) {
     if (key >= 256) return;
     if (isPadKey(int(key)) && !pads::enabled()) return;  // settings.ini pad_input=0: the pad buttons ViceHook passes here too
     if (!isUp) {
         const uint32_t t = uint32_t(GetTickCount());
-        g_rescue.seen(int(key), t);  // 0.14.2 (#335): ViceHook gave this press
+        g_rescue.seen(int(key), kept ? kept->at : t);  // 0.14.2 (#335): ViceHook gave this press
         if (isPadKey(int(key)) && !wasDown) padShown(int(key));  // #386
         if (t - g_consoleAt.load() > 300) g_consoleMaybe = false;  // a press reached plugins: ViceHook's console is closed
     }
@@ -2888,7 +2942,7 @@ void onKeyboard(DWORD key, WORD, BYTE, BOOL, BOOL alt, BOOL wasDown, BOOL isUp) 
             g_swallowUp = int(key);
         } else if (!(g_captureAny ? bindKeyName(int(key)) : keyName(int(key))).empty()) {
             g_captured = int(key), g_swallowUp = int(key);
-            g_capturedMods = g_captureAny ? modsFrom(alt) : 0;
+            g_capturedMods = !g_captureAny ? 0 : kept ? kept->mods : modsFrom(alt);
         }
         return;  // a key that can't be a hotkey: keep waiting, and don't let it move the menu
     }
@@ -2906,7 +2960,7 @@ void onKeyboard(DWORD key, WORD, BYTE, BOOL, BOOL alt, BOOL wasDown, BOOL isUp) 
             g_handlerPressAt[key] = t;
         }
         ++g_presses[key];
-        g_pressMods[key] = modsFrom(alt);
+        g_pressMods[key] = kept ? kept->mods : modsFrom(alt);
         g_usingPad = isPadKey(int(key));
         if (g_typedWanted.load(std::memory_order_relaxed) && !isPadKey(int(key))) noteTyped(int(key), alt);
     }
@@ -3351,6 +3405,7 @@ static void rescueTaps() {
 static void updateInput(double now) {
     overlayWatch(now, isOpen());
     pollPad();
+    keptKeysTick();
     rescueTaps();
     for (int k = 0; k < 256; ++k) {
         g_pressedNow[k] = g_presses[k] > 0;
@@ -3835,10 +3890,13 @@ LRESULT CALLBACK guardProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     switch (m) {  // 0.14.2 (#335): every key's press and release noted first, in every mode (noteWindowKey)
     case WM_KEYDOWN: case WM_SYSKEYDOWN: case WM_KEYUP: case WM_SYSKEYUP:
         g_legacyKeys = true;
-        noteWindowKey(vk, m == WM_KEYDOWN || m == WM_SYSKEYDOWN, uint32_t(GetMessageTime()));
+        noteWindowKey(vk, m == WM_KEYDOWN || m == WM_SYSKEYDOWN, uint32_t(GetMessageTime()), pads::handsPresses() && g_menuPresses.kept(vk));
         break;
     case WM_KILLFOCUS:
         forgetWindowKeys();
+        if (pads::handsPresses())  // their releases go elsewhere: the menu has them let go, now (a sent message has no time of its own)
+            for (int k = 1; k < 256; ++k)
+                if (g_menuPresses.kept(k)) noteKeptKey(k, true, uint32_t(GetTickCount()));
         g_menuPresses.clear();
         break;
     case WM_INPUT:
@@ -3862,11 +3920,19 @@ LRESULT CALLBACK guardProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         if (m == WM_SYSKEYDOWN && wp == VK_F4) break;  // Alt+F4 still closes the game
         if (mode == 1) { g_guardAte[vk] = true; return 0; }
         if (mode == 2 && g_guardAte[vk].load()) return 0;  // a kept key's auto-repeat
-        // The menu still gets it: ViceHook asks Windows for the keys, and noteWindowKey has seen it above.
-        if (g_menuPresses.keyDown(vk, (lp & (1 << 30)) != 0, (lp & (1 << 29)) != 0, pads::pressWanted(vk))) return 0;
+        // The menu still gets it: ViceHook asks Windows for the keys, and noteWindowKey has seen it above. VISE doesn't: Kerosene
+        // gives it the press (noteKeptKey).
+        if (g_menuPresses.keyDown(vk, (lp & (1 << 30)) != 0, (lp & (1 << 29)) != 0, pads::pressWanted(vk))) {
+            if (!(lp & (1 << 30)) && pads::handsPresses())
+                noteKeptKey(vk, false, uint32_t(GetMessageTime()), (GetKeyState(VK_CONTROL) < 0 ? kModCtrl : 0) |
+                            (GetKeyState(VK_SHIFT) < 0 ? kModShift : 0) | (GetKeyState(VK_MENU) < 0 ? kModAlt : 0));
+            return 0;
+        }
+        if (!(lp & (1 << 30))) ++g_guardPassed[vk];  // the window gets this press, and VISE with it
         break;
     case WM_KEYUP: case WM_SYSKEYUP: {
         const bool typed = g_guardAte[vk].exchange(false), menu = g_menuPresses.keyUp(vk);  // a key can be both
+        if (menu && pads::handsPresses()) noteKeptKey(vk, true, uint32_t(GetMessageTime()));
         if (typed || menu) return 0;
         break;
     }
