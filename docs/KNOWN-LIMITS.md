@@ -894,7 +894,7 @@ marked **N/A**, and say what to use instead.
   Spawn by Model Name takes any other name or 64-bit key. The mouse wheel reaches Kerosene only through a forwarder in
   front of the game window's procedure (it's put in when Spooner Mode starts and taken out when Kerosene unloads);
   under larp and Vodka the first click after Alt+Tab goes to the layer, which takes the mouse back, and isn't a Spooner
-  click. On Vodka the cursor's steps turn the camera (0.15.0), so Windows' pointer speed and acceleration count too. Until Kerosene has learned the game's rotation units, the Spooner guesses them from the numbers it reads. A thing
+  click. On Vodka the cursor's steps turn the camera (0.15.0), so Windows' pointer speed and acceleration count too. A thing
   attached Solid is moved with the vehicle every frame, so at high speed it can trail by a frame; the game's own attach
   (Solid off) is smooth but other vehicles pass through it. The object browser's search needs the keyboard (on a pad,
   browse by category); its letters type in the search, so WASD don't fly while it's open (the sticks do). The pad's

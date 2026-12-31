@@ -131,7 +131,7 @@ static void dropCombat(uint64_t p) { g_target.erase(p); g_shooting.erase(p);  //
 static float g_camYaw = 30.f, g_camPitch = -8.f;  // gameplay cam, degrees
 static std::map<int, uint32_t> g_cams; static int g_nextCam = 3, g_activeCam = -1; static bool g_renderScript = false;
 static float g_camPos[3] = {0, 0, 0};
-static float g_camRot[3] = {0, 0, 0};  // 0.12.0: the script camera's pitch and heading (SET_CAM_ROT)
+static float g_camRot[3] = {0, 0, 0};  // 0.12.0: the script camera's pitch and heading (SET_CAM_ROT), degrees
 static int g_groundCalls = 0;
 static float g_simGround = NAN;  // a run's own ground height (the Super Jump run's Explosive Landing); NAN: as before
 static std::map<uint64_t, uint32_t> g_applied;  // vehicle -> the preset applied to it
@@ -1047,14 +1047,14 @@ uint64_t* nativeCall() {
             const int hp = g_hp.count(id) ? g_hp[id] : 200; g_hp[id] = std::max(0, hp - int(c[4])); break; } }
     else if (n == "GET_ENTITY_PLAYER_IS_FREE_AIMING_AT" && g_simAimPed) { uint64_t* o = (uint64_t*)E(1); o[0] = g_simAimPed; o[1] = 0xBEEF; g_ret[0] = 1; }
     else if (n == "GET_ENTITY_PLAYER_IS_FREE_AIMING_AT") { uint64_t* o = (uint64_t*)E(1); for (auto& [id, e] : W) if (e.kind == 0 && id != PLAYER && !e.deleted) { o[0] = id; o[1] = 0xBEEF; g_ret[0] = 1; break; } }
-    else if (n == "GET_GAMEPLAY_CAM_ROT") retVec(g_camPitch, 0, g_camYaw);
+    else if (n == "GET_GAMEPLAY_CAM_ROT") retVec(g_camPitch * 0.0174533f, 0, g_camYaw * 0.0174533f);  // radians, as the game
     else if (n == "GET_GAMEPLAY_CAM_COORD") { Ent& p = W[PLAYER]; float k = 0.0174533f; float fx = -std::sin(g_camYaw * k) * std::cos(g_camPitch * k), fy = std::cos(g_camYaw * k) * std::cos(g_camPitch * k), fz = std::sin(g_camPitch * k);
         retVec(p.x + 0.4f * 0 - fx * 4.f, p.y - fy * 4.f, p.z + 0.4f - fz * 4.f); }
     else if (n == "IS_GAMEPLAY_CAM_RENDERING") g_ret[0] = !g_renderScript;
     else if (n == "CREATE_CAMERA") { ++g_camsMade; int h = g_nextCam++; g_cams[h] = uint32_t(E(0)); g_ret[0] = uint64_t(h); }
     else if (n == "SET_CAM_ACTIVE") { if (E(1)) g_activeCam = int(E(0)); }
     else if (n == "SET_CAM_COORD") { g_camPos[0] = fcell(c[1]); g_camPos[1] = fcell(c[1], 1); g_camPos[2] = fcell(c[2]); }
-    else if (n == "SET_CAM_ROT") { g_camRot[0] = fcell(c[1]); g_camRot[2] = fcell(c[2]); }
+    else if (n == "SET_CAM_ROT") { g_camRot[0] = fcell(c[1]) * 57.29578f; g_camRot[2] = fcell(c[2]) * 57.29578f; }
     else if (n == "RENDER_SCRIPT_CAMS") g_renderScript = E(0) && g_activeCam >= 0 && g_cams[g_activeCam] == joaat("DEFAULT_SCRIPTED_FLY_CAMERA");
     else if (n == "IS_CAM_RENDERING") g_ret[0] = g_renderScript && int(E(0)) == g_activeCam;
     else if (n == "DESTROY_CAM") { if (int(E(0)) == g_activeCam) { g_activeCam = -1; } g_cams.erase(int(E(0))); }

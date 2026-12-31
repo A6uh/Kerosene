@@ -1014,7 +1014,6 @@ int buildMenu() {
                   "build: it can't be spawned or become (the same for everyone).", [] {
                 return util::fmt("%d / %d / %zu", models::accepted(models::PEDS), models::checked(models::PEDS), models::list(models::PEDS).size());
             })
-            .info("Camera Rotation Units", "Learned in game from the gameplay camera.", [] { return i18n::tr(game::rotIsDegrees() ? "degrees" : "radians"); })
             .info("Background Job", "", [] { return jobs::busy() ? i18n::tr(jobs::current()) : i18n::tr("idle"); })
             .info("Weapon Carry Classes", "Loadouts sort weapons into long guns, handguns and melee by the class the "
                   "game itself uses (build 1.0.2.1).", [] {

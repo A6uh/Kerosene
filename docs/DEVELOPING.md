@@ -216,7 +216,7 @@ See [Drivetrain & Sound](DRIVETRAIN.md) for vehicle support, settings and a test
   all 327 keys of the game's vehicle model table (ScriptHook VI's list, read from game memory) and the
   player's `0x6B13B6B43F959856` (`player_story000_00`).
 - `natives.h` types model parameters as 32-bit; Kerosene calls every model native with the full 64-bit key.
-- Entities are 16-byte references; headings are radians; camera rotation units are learned in game.
+- Entities are 16-byte references; headings and camera rotations are radians.
 - While a plugin blocks game input, `GetAsyncKeyState` returns nothing to plugins too; use the keyboard handler.
 - Probe before building: `trace count 10` in `ViceConsole.run` counts every native the game's scripts call for
   10 s (cheap, safe). If the game never calls a native, test it with one `lab.run` line before writing a feature

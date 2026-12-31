@@ -29338,7 +29338,6 @@
 {"label":"Spawning","desc":"Whether the game script Kerosene runs in can create vehicles, peds and objects: yes, lent (a script program it imports lends its own for each create, 0.13.1) or NO (spawning and model changes fail here).","type":"info","info":"game image not found"},
 {"label":"Vehicle Models","desc":"Accepted by the game / checked / listed. A model the game doesn't accept isn't in this game build: it can't be spawned or become (the same for everyone).","type":"info","info":"361 / 361 / 361"},
 {"label":"Ped Models","desc":"Accepted by the game / checked / listed. A model the game doesn't accept isn't in this game build: it can't be spawned or become (the same for everyone).","type":"info","info":"2540 / 2540 / 2540"},
-{"label":"Camera Rotation Units","desc":"Learned in game from the gameplay camera.","type":"info","info":"degrees"},
 {"label":"Background Job","desc":"","type":"info","info":"idle"},
 {"label":"Weapon Carry Classes","desc":"Loadouts sort weapons into long guns, handguns and melee by the class the game itself uses (build 1.0.2.1).","type":"info","info":"by weapon group (Windows build only)"},
 {"label":"Spawner: spawnVehicle (ViceHook)","desc":"Bound in this game build.","type":"info","info":"bound"},

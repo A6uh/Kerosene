@@ -113,8 +113,6 @@ void saveState(bool on) {
     ini.save(util::dataDir() + kStateFile, "# Kerosene runtime state (used to recover after a hot reload)\n");
 }
 
-float toRad(float v) { return game::rotIsDegrees() ? v * 0.01745329252f : v; }
-
 void setAlpha(const Entity& e) {
     if (!game::exists(e)) return;
     if (g_transp <= 0) ENTITY::RESET_ENTITY_ALPHA(e);
@@ -197,7 +195,7 @@ void fly(double now, float dt) {
     if (game::dist(at, g_last) > 3.0f) g_pos = at;
 
     Vector3 gr = CAM::GET_GAMEPLAY_CAM_ROT(2);
-    const float yaw = toRad(gr.z), pitch = toRad(gr.x);
+    const float yaw = gr.z, pitch = gr.x;  // radians
     float fwd = 0, side = 0, up = 0;
     // The menu doesn't use these keys or the sticks, so you can fly with it open (not while typing in it).
     if (!ui::textInputActive()) {

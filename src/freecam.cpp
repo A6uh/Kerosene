@@ -49,8 +49,9 @@ void saveState(bool on) {
     ini.save(util::dataDir() + kStateFile, "# Kerosene runtime state (used to recover after a hot reload)\n");
 }
 
-float toGame(float deg) { return game::rotIsDegrees() ? deg : deg * 0.01745329252f; }
-float toDeg(float v) { return game::rotIsDegrees() ? v : v * 57.2957795f; }
+// The freecam's angles are degrees, the game's radians.
+float toGame(float deg) { return deg * 0.01745329252f; }
+float toDeg(float rad) { return rad * 57.2957795f; }
 float wrap180(float a) {
     while (a > 180.f) a -= 360.f;
     while (a < -180.f) a += 360.f;
